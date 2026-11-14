@@ -40,7 +40,10 @@ class _FilesScreenState extends State<FilesScreen> {
     final path = picked['path'] as String?;
     final name = (picked['name'] as String?) ?? 'file';
     if (path == null) {
-      _snack('Couldn\'t open that file.');
+      _snack(picked['error'] == 'too_big'
+          ? 'Files over 2 GB can\'t be sent.'
+          : 'Couldn\'t read $name. If it\'s in the cloud, make it '
+              'available offline first.');
       return;
     }
     if (ft.isSending) {
@@ -61,7 +64,11 @@ class _FilesScreenState extends State<FilesScreen> {
 
   Future<void> _save(IncomingFile f) async {
     final ok = await _ft!.saveReceived(f);
-    _snack(ok ? 'Saved ${f.name}.' : 'Save canceled.');
+    _snack(switch (ok) {
+      true => 'Saved ${f.name}.',
+      false => 'Save canceled.',
+      null => 'Couldn\'t save ${f.name} there. Try another folder.',
+    });
   }
 
   Future<void> _open(IncomingFile f) async {

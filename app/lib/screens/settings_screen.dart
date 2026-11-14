@@ -49,6 +49,15 @@ class SettingsScreen extends StatelessWidget {
               onChanged: s.setTapToClick,
             ),
             SwitchListTile(
+              title: const Text('Swipe typing & suggestions'),
+              subtitle: const Text(
+                  'Lets your phone keyboard glide type, suggest and autocorrect '
+                  'in the Keyboard panel. Turn off for raw key-by-key typing '
+                  '(passwords, code).'),
+              value: s.keyboardSuggestions,
+              onChanged: s.setKeyboardSuggestions,
+            ),
+            SwitchListTile(
               title: const Text('Keep screen on'),
               subtitle: const Text('While the remote is open'),
               value: s.keepScreenOn,

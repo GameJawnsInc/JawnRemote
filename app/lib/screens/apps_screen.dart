@@ -35,13 +35,11 @@ class _AppsScreenState extends State<AppsScreen> {
     super.dispose();
   }
 
-  // Opened while reconnecting, the request above went nowhere: ask again when
-  // the link comes back (unless the list already arrived).
+  // Opened while reconnecting, the request above went nowhere: ask again
+  // whenever the link comes back (the PC's list may have changed, too).
   void _onClient() {
     final c = widget.client;
-    if (c.isConnected && !_wasConnected && c.serverApps.isEmpty) {
-      c.requestApps();
-    }
+    if (c.isConnected && !_wasConnected) c.requestApps();
     _wasConnected = c.isConnected;
   }
 

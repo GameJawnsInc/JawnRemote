@@ -381,10 +381,20 @@ class _StepSheetState extends State<_StepSheet> {
         if (_key.text.trim().isEmpty) {
           return _warn('Enter a key (e.g. c, f4, enter).');
         }
+        // "Ctrl+Shift+Esc" typed in full: the modifiers join the chips.
+        final combo = parseKeyCombo(_key.text);
+        if (combo == null) {
+          return _warn('Not a key the PC knows. One key per step, '
+              'e.g. c, f4, esc, pagedown, or ctrl+shift+esc.');
+        }
+        final mods = {..._mods, ...combo.mods};
         step = MacroStep(
             type: 'key',
-            value: _key.text.trim().toLowerCase(),
-            mods: _mods.toList());
+            value: combo.key,
+            mods: [
+              for (final m in const ['ctrl', 'alt', 'shift', 'win'])
+                if (mods.contains(m)) m
+            ]);
         break;
     }
     Navigator.of(context).pop(step);

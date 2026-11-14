@@ -145,6 +145,14 @@ class _TrackpadState extends State<Trackpad> {
   }
 
   @override
+  void dispose() {
+    // Torn down mid drag-lock (the link dropped and the view changed): don't
+    // leave the PC's left button held.
+    if (_dragging) c.mouseUp('left');
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Listener(
       behavior: HitTestBehavior.opaque,

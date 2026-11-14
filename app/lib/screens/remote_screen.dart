@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../app_scope.dart';
 import '../models/host.dart';
+import '../services/file_transfer.dart';
 import '../services/remote_client.dart';
 import '../services/hardware_volume.dart';
 import '../services/wol.dart';
@@ -31,12 +32,44 @@ class _RemoteScreenState extends State<RemoteScreen> {
   bool? _keepOnApplied; // last "Keep screen on" value sent to the platform
   DateTime? _lastBack;
   RemoteClient? _client;
+  FileTransfer? _ft;
+  int _seenReceived = 0;
   final HardwareVolume _hwVolume = HardwareVolume();
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _client = AppScope.of(context).client;
+    final scope = AppScope.of(context);
+    _client = scope.client;
+    if (!identical(_ft, scope.fileTransfer)) {
+      _ft?.removeListener(_onFiles);
+      _ft = scope.fileTransfer..addListener(_onFiles);
+      _seenReceived = _ft!.received.length;
+    }
+  }
+
+  /// A file the PC pushed lands in the Files list; say so here too, or it
+  /// goes unnoticed unless that screen happens to be open.
+  void _onFiles() {
+    final ft = _ft!;
+    final n = ft.received.length;
+    final arrived = n > _seenReceived;
+    _seenReceived = n;
+    if (!arrived || !mounted || !(ModalRoute.of(context)?.isCurrent ?? false)) {
+      return;
+    }
+    final client = _client!;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text('Received ${ft.received.first.name} from the PC.'),
+        behavior: SnackBarBehavior.floating,
+        action: SnackBarAction(
+          label: 'View',
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => FilesScreen(client: client))),
+        ),
+      ));
   }
 
   // RemoteScreens alive right now. Opening a PC during the previous remote's
@@ -63,6 +96,7 @@ class _RemoteScreenState extends State<RemoteScreen> {
 
   @override
   void dispose() {
+    _ft?.removeListener(_onFiles);
     _hwVolume.onVolume = null;
     if (--_live == 0) {
       _hwVolume.setIntercept(false); // restore normal volume-button behavior
@@ -307,13 +341,16 @@ class _RemoteScreenState extends State<RemoteScreen> {
   /// scrollable so the column never overflows in landscape or when the soft
   /// keyboard pushes the layout up. [avail] is the body height left over by
   /// the app bar, system insets and the soft keyboard.
-  Widget _bottomPanels(RemoteClient client, double avail) {
+  Widget _bottomPanels(RemoteClient client, double avail, bool imeUp) {
     final s = AppScope.of(context).settings;
     // Minus the feature bar (~72); keeps roughly 45% for the trackpad.
     final maxH = ((avail - 72) * 0.55).clamp(0.0, double.infinity);
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: maxH),
       child: SingleChildScrollView(
+        // Anchored to the bottom: when it all doesn't fit, the media row
+        // scrolls off the top instead of the text field being typed into.
+        reverse: true,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -323,7 +360,11 @@ class _RemoteScreenState extends State<RemoteScreen> {
               _MediaBar(client: client),
             _MouseButtons(client: client),
             if (_keyboard && s.isFeatureVisible('keyboard'))
-              KeyboardBar(client: client),
+              KeyboardBar(
+                client: client,
+                imeVisible: imeUp,
+                suggestions: s.keyboardSuggestions,
+              ),
           ],
         ),
       ),
@@ -465,6 +506,8 @@ class _RemoteScreenState extends State<RemoteScreen> {
 
   Widget _connectedView(RemoteClient client, AppScope scope,
       {required bool reconnecting}) {
+    // Read above the Scaffold: it strips the keyboard inset from its body.
+    final imeUp = MediaQuery.viewInsetsOf(context).bottom > 0;
     // Sized from the real body height (after the soft keyboard and insets),
     // not the window, so the bottom panels can't squeeze out the trackpad.
     return LayoutBuilder(
@@ -474,7 +517,7 @@ class _RemoteScreenState extends State<RemoteScreen> {
         Expanded(
           child: Trackpad(client: client, settings: scope.settings),
         ),
-        _bottomPanels(client, box.maxHeight),
+        _bottomPanels(client, box.maxHeight, imeUp),
       ]),
     );
   }

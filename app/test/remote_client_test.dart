@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -179,5 +180,52 @@ void main() {
     expect(await waitFor(() => client.isConnected), isTrue);
     expect(pc.connections, 2);
     expect(client.struggling, isFalse);
+  });
+
+  test('a character split across two reads arrives intact', () async {
+    pc.onMsg = welcomeOk;
+    await client.connect('127.0.0.1', pc.port, '');
+    expect(await waitFor(() => client.isConnected), isTrue);
+    final sock = pc.sockets.single;
+    // Two frames in one write, the second cut inside the emoji's bytes.
+    final bytes = utf8.encode('{"t":"apps","apps":[]}\n'
+        '{"t":"clip","s":"café \u{1F600} ok"}\n');
+    final cut = bytes.length - 8;
+    sock.add(bytes.sublist(0, cut));
+    await sock.flush();
+    await Future.delayed(const Duration(milliseconds: 150));
+    expect(client.pcClipboard, '');
+    sock.add(bytes.sublist(cut));
+    await sock.flush();
+    expect(await waitFor(() => client.pcClipboard.isNotEmpty), isTrue);
+    expect(client.pcClipboard, 'café \u{1F600} ok');
+  });
+
+  test('a new connect forgets the last PC\'s apps and clipboard', () async {
+    pc.onMsg = (m, s) {
+      if (m['t'] == 'clipget') return {'t': 'clip', 's': 'secret on PC A'};
+      if (m['t'] == 'getapps') {
+        return {
+          't': 'apps',
+          'apps': [
+            {'name': 'A tool', 'target': 'a.exe'}
+          ]
+        };
+      }
+      return welcomeOk(m, s);
+    };
+    await client.connect('127.0.0.1', pc.port, '');
+    expect(await waitFor(() => client.isConnected), isTrue);
+    client.requestApps();
+    await client.fetchClipboard();
+    expect(await waitFor(() => client.serverApps.isNotEmpty), isTrue);
+    final firstSession = client.session;
+
+    client.disconnect();
+    await client.connect('127.0.0.1', pc.port, '');
+    expect(client.serverApps, isEmpty);
+    expect(client.pcClipboard, '');
+    expect(await waitFor(() => client.isConnected), isTrue);
+    expect(client.session, greaterThan(firstSession));
   });
 }

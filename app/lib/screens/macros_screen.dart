@@ -63,12 +63,22 @@ class _MacrosScreenState extends State<MacrosScreen> {
   }
 
   Future<void> _edit(int i) async {
+    final settings = _settings;
+    final orig = settings.macros[i];
+    // A pending delete's Undo would otherwise ride along over the editor.
+    ScaffoldMessenger.of(context).clearSnackBars();
     final m = await Navigator.of(context).push<Macro>(MaterialPageRoute(
-        builder: (_) => MacroEditorScreen(initial: _settings.macros[i])));
+        builder: (_) => MacroEditorScreen(initial: orig)));
     if (m != null) {
-      final list = [..._settings.macros];
-      list[i] = m;
-      await _settings.saveMacros(list);
+      // By identity, not index: the list may have shifted meanwhile.
+      final list = [...settings.macros];
+      final at = list.indexWhere((e) => identical(e, orig));
+      if (at >= 0) {
+        list[at] = m;
+      } else {
+        list.add(m);
+      }
+      await settings.saveMacros(list);
     }
   }
 
@@ -186,9 +196,13 @@ class _MacrosScreenState extends State<MacrosScreen> {
   }
 }
 
-/// Runs a macro's steps in order over the live connection.
+/// Runs a macro's steps in order over the live connection. Stops if that
+/// connection ends: a step waiting out a delay must not fire into a later
+/// session, possibly on another PC.
 Future<void> runMacro(RemoteClient client, Macro m) async {
+  final session = client.session;
   for (final s in m.steps) {
+    if (!client.isConnected || client.session != session) return;
     switch (s.type) {
       case 'key':
         if (s.value.isNotEmpty) client.key(s.value, s.mods);

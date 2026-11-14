@@ -13,6 +13,10 @@ class Settings extends ChangeNotifier {
   bool naturalScroll = false; // false = drag down scrolls page down
   bool tapToClick = true;
   bool keepScreenOn = true;
+  // Phone-keyboard swipe typing, suggestions and autocorrect in the keyboard
+  // panel. Off = raw key-by-key typing (Android then treats the field like a
+  // visible password: no glide typing, nothing learned).
+  bool keyboardSuggestions = true;
   String deviceName = 'Phone';
   List<RemoteHost> hosts = [];
   List<Macro> macros = [];
@@ -25,6 +29,7 @@ class Settings extends ChangeNotifier {
     naturalScroll = _p.getBool('naturalScroll') ?? false;
     tapToClick = _p.getBool('tapToClick') ?? true;
     keepScreenOn = _p.getBool('keepScreenOn') ?? true;
+    keyboardSuggestions = _p.getBool('keyboardSuggestions') ?? true;
     deviceName = _p.getString('deviceName') ?? 'Phone';
     final raw = _p.getStringList('hosts') ?? [];
     hosts = raw
@@ -72,6 +77,12 @@ class Settings extends ChangeNotifier {
   Future<void> setKeepScreenOn(bool v) async {
     keepScreenOn = v;
     await _p.setBool('keepScreenOn', v);
+    notifyListeners();
+  }
+
+  Future<void> setKeyboardSuggestions(bool v) async {
+    keyboardSuggestions = v;
+    await _p.setBool('keyboardSuggestions', v);
     notifyListeners();
   }
 

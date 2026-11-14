@@ -63,7 +63,7 @@ class FileTransfer extends ChangeNotifier {
       if (path == '.') return;
       final cutoff = DateTime.now().subtract(const Duration(hours: 24));
       await for (final e in Directory(path).list(followLinks: false)) {
-        final n = e.path.split('/').last;
+        final n = e.path.split(RegExp(r'[\\/]')).last; // '\' on a Windows host
         if (e is! File || !(n.startsWith('pick_') || n.startsWith('jawn_'))) {
           continue;
         }
@@ -80,7 +80,9 @@ class FileTransfer extends ChangeNotifier {
   /// document is copied into our cache (which takes a while for a big video).
   bool preparing = false;
 
-  /// Opens the system document picker. Returns {path, name, size} or null.
+  /// Opens the system document picker. Returns {path, name, size}, null when
+  /// canceled, or {error, name} when the file couldn't be read ('read') or is
+  /// over the PC's limit ('too_big').
   Future<Map?> pickFile() async {
     if (preparing) return null; // one pick at a time
     preparing = true;
@@ -481,13 +483,13 @@ class FileTransfer extends ChangeNotifier {
 
   /// Copy a received file out to a user-chosen location via the system picker
   /// (Storage Access Framework — no storage permission required).
-  Future<bool> saveReceived(IncomingFile f) async {
+  /// true = saved, false = canceled, null = the copy failed.
+  Future<bool?> saveReceived(IncomingFile f) async {
     try {
-      final ok = await _ch
+      return await _ch
           .invokeMethod<bool>('saveFile', {'src': f.path, 'name': f.name});
-      return ok ?? false;
     } catch (_) {
-      return false;
+      return null;
     }
   }
 

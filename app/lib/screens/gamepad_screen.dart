@@ -75,8 +75,24 @@ class _GamepadScreenState extends State<GamepadScreen> {
     // Route a paired controller's keys/axes to the gamepads plugin while this
     // screen is open (everywhere else they reach the app as usual).
     HardwareVolume.setPadCapture(true);
+    _wasConnected = widget.client.isConnected;
+    widget.client.addListener(_onClient);
     _connect();
     _initHardware();
+  }
+
+  bool _wasConnected = false;
+
+  /// After a link drop the PC released every input (and unplugs the pad
+  /// after a grace period). Re-send the current state on reconnect, or a
+  /// trigger or button still held down here reads as released over there.
+  void _onClient() {
+    final up = widget.client.isConnected;
+    if (up && !_wasConnected) {
+      _lastSent = const [];
+      _dirty = true;
+    }
+    _wasConnected = up;
   }
 
   Future<void> _connect() async {
@@ -255,6 +271,7 @@ class _GamepadScreenState extends State<GamepadScreen> {
 
   @override
   void dispose() {
+    widget.client.removeListener(_onClient);
     _tx?.cancel();
     _hwSub?.cancel();
     // Release all inputs but KEEP the pad plugged in. Leaving this screen (to

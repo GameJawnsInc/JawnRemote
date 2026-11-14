@@ -58,7 +58,10 @@ class FakeClient extends RemoteClient {
   @override
   void text(String s) => sent.add('text:$s');
   @override
-  void click([String b = 'left']) => sent.add('click:$b');
+  void click([String b = 'left']) {
+    sent.add('click:$b');
+    super.click(b); // no socket: only bumps caretMoved
+  }
   @override
   void scroll(int dy, [int dx = 0]) => sent.add('scroll:$dy,$dx');
   @override
@@ -356,18 +359,170 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(tester.getBottomLeft(find.text('Left')).dy, lessThan(800 - 48));
     });
+
+    testWidgets('special keys fold away while the phone keyboard is up',
+        (tester) async {
+      tester.view.devicePixelRatio = 3;
+      tester.view.physicalSize = const Size(360 * 3, 800 * 3);
+      addTearDown(tester.view.reset);
+      await openRemote(tester);
+      client.emit(ConnState.connected);
+      await settle(tester);
+      await tester.tap(find.text('Media'));
+      await tester.tap(find.text('Keyboard'));
+      await settle(tester);
+      expect(find.text('F1'), findsOneWidget);
+      expect(find.text('Ctrl'), findsOneWidget);
+
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300 * 3);
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.text('F1'), findsNothing);
+      expect(find.text('Ctrl'), findsNothing);
+      expect(find.text('Copy'), findsNothing);
+      // The field stays in view (the media row is what scrolls away).
+      final field = tester.getRect(find.byType(TextField));
+      expect(field.bottom, lessThanOrEqualTo(800 - 300));
+      expect(field.top, greaterThan(tester.getRect(find.byType(Trackpad)).bottom - 1));
+
+      tester.view.viewInsets = FakeViewPadding.zero; // keyboard dismissed
+      await settle(tester);
+      expect(find.text('F1'), findsOneWidget);
+    });
+
+    testWidgets('the Swipe typing setting reaches the text field',
+        (tester) async {
+      await openRemote(tester);
+      client.emit(ConnState.connected);
+      await settle(tester);
+      await tester.tap(find.text('Keyboard'));
+      await settle(tester);
+      TextField field() => tester.widget<TextField>(find.byType(TextField));
+      expect(field().enableSuggestions, isTrue);
+      expect(field().autocorrect, isTrue);
+      await settings.setKeyboardSuggestions(false);
+      await settle(tester);
+      expect(field().enableSuggestions, isFalse);
+      expect(field().autocorrect, isFalse);
+    });
   });
 
   group('KeyboardBar', () {
-    Future<void> pumpBar(WidgetTester tester) async {
+    Future<void> pumpBar(WidgetTester tester,
+        {ValueNotifier<bool>? ime}) async {
+      ime ??= ValueNotifier(false);
       await pumpApp(
           tester,
           Scaffold(
               body: Align(
                   alignment: Alignment.bottomCenter,
-                  child: KeyboardBar(client: client))));
+                  child: ValueListenableBuilder<bool>(
+                      valueListenable: ime,
+                      builder: (_, up, _) =>
+                          KeyboardBar(client: client, imeVisible: up)))));
       await settle(tester);
     }
+
+    String fieldText(WidgetTester tester) =>
+        tester.widget<TextField>(find.byType(TextField)).controller!.text;
+
+    testWidgets('phone-keyboard rewrites replay from the first changed letter',
+        (tester) async {
+      await pumpBar(tester);
+      final field = find.byType(TextField);
+      // A swiped word arrives whole...
+      await tester.enterText(field, 'hello');
+      // ...then the user picks another suggestion for it.
+      await tester.enterText(field, 'hallo');
+      // Autocorrect on space rewrites the next word.
+      await tester.enterText(field, 'hallo teh');
+      await tester.enterText(field, 'hallo the ');
+      // A whole word deleted at once.
+      await tester.enterText(field, 'hallo ');
+      expect(client.sent, [
+        'text:hello',
+        ...List.filled(4, 'key:backspace'),
+        'text:allo',
+        'text: teh',
+        'key:backspace',
+        'key:backspace',
+        'text:he ',
+        ...List.filled(4, 'key:backspace'),
+      ]);
+    });
+
+    testWidgets('emoji are replaced whole, never half a surrogate pair',
+        (tester) async {
+      await pumpBar(tester);
+      final field = find.byType(TextField);
+      await tester.enterText(field, 'a😀');
+      await tester.enterText(field, 'a😁');
+      await tester.enterText(field, 'a');
+      expect(client.sent, [
+        'text:a😀',
+        'key:backspace',
+        'text:😁',
+        'key:backspace',
+      ]);
+    });
+
+    testWidgets('a click on the PC drops the typing context', (tester) async {
+      await pumpBar(tester);
+      final field = find.byType(TextField);
+      await tester.enterText(field, 'teh');
+      client.click(); // e.g. a trackpad tap: the PC caret may have moved
+      await tester.pump();
+      expect(fieldText(tester), '');
+      // Autocorrect can no longer backspace over text at the new caret.
+      await tester.enterText(field, 'the ');
+      expect(client.sent, ['text:teh', 'click:left', 'text:the ']);
+    });
+
+    testWidgets('a long field is cut back between words', (tester) async {
+      await pumpBar(tester);
+      final field = find.byType(TextField);
+      final long = List.filled(20, 'word').join(' '); // 99 chars
+      await tester.enterText(field, long);
+      await tester.enterText(field, '$long $long');
+      final kept = fieldText(tester);
+      expect(kept.length, lessThan(60));
+      expect(kept, startsWith(' '));
+      expect('$long $long', endsWith(kept));
+      client.sent.clear();
+      await tester.enterText(field, '${kept}x');
+      expect(client.sent, ['text:x']);
+    });
+
+    testWidgets('hardware arrows and Ctrl shortcuts go to the PC',
+        (tester) async {
+      await pumpBar(tester);
+      await tester.enterText(find.byType(TextField), 'ab');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      expect(fieldText(tester), ''); // the PC caret moved
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      expect(client.sent, ['text:ab', 'key:left', 'key:ctrl+c']);
+    });
+
+    testWidgets('with the phone keyboard up only the field shows',
+        (tester) async {
+      final ime = ValueNotifier(false);
+      await pumpBar(tester, ime: ime);
+      await tester.tap(find.text('Ctrl'));
+      await tester.pump();
+      ime.value = true;
+      await tester.pump();
+      expect(find.text('Esc'), findsNothing);
+      expect(find.text('Ctrl'), findsNothing);
+      // The armed modifier is still shown, and still applies.
+      expect(find.text('Ctrl+'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'l');
+      await tester.pump();
+      expect(client.sent, ['key:ctrl+l']);
+      expect(find.text('Ctrl+'), findsNothing);
+      expect(fieldText(tester), '');
+    });
 
     testWidgets('empty-field Backspace key event reaches the PC',
         (tester) async {
@@ -392,15 +547,21 @@ void main() {
 
       await tester.tap(find.text('Ctrl'));
       await tester.pump();
-      await tester.enterText(field, 'a'); // Ctrl+Backspace
+      expect(fieldText(tester), ''); // arming a modifier starts fresh
+      await tester.sendKeyEvent(LogicalKeyboardKey.backspace); // Ctrl+Backspace
       await tester.tap(find.text('Shift'));
       await tester.pump();
-      await tester.enterText(field, 'a\n'); // Shift+Enter
+      await tester.enterText(field, '\n'); // Shift+Enter
+      await tester.tap(find.text('Ctrl'));
+      await tester.pump();
+      await tester.enterText(field, 'V'); // Ctrl+V, whatever the case
+      expect(fieldText(tester), ''); // the shortcut's key isn't kept
       await tester.enterText(field, 'x'); // modifiers are disarmed again
       expect(client.sent, [
         'text:ab',
         'key:ctrl+backspace',
         'key:shift+enter',
+        'key:ctrl+v',
         'text:x',
       ]);
     });

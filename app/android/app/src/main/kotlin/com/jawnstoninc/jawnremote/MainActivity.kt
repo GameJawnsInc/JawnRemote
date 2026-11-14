@@ -51,6 +51,7 @@ class MainActivity : FlutterActivity(), GamepadsCompatibleActivity {
     private val reqSave = 9102
     private var pendingResult: MethodChannel.Result? = null
     private var pendingSavePath: String? = null
+    private val maxSendBytes = 2L * 1024 * 1024 * 1024 // the PC's 2 GB cap
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -150,17 +151,25 @@ class MainActivity : FlutterActivity(), GamepadsCompatibleActivity {
                 return
             }
             // Copy the picked content into our cache on a worker thread (avoids
-            // an ANR on large files), then hand Flutter a plain file path.
+            // an ANR on large files), then hand Flutter a plain file path. A
+            // failure comes back as {error, name} (null means canceled).
             Thread {
-                val reply: Any? = try {
-                    val name = queryName(uri)
+                val (name, size) = queryMeta(uri)
+                val reply: Any? = if (size != null && size > maxSendBytes) {
+                    // The PC refuses it anyway: don't spend minutes (and as
+                    // much storage again) copying it first.
+                    mapOf("error" to "too_big", "name" to name)
+                } else {
                     val dest = File(cacheDir, "pick_${System.currentTimeMillis()}_${sanitize(name)}")
-                    contentResolver.openInputStream(uri)!!.use { input ->
-                        dest.outputStream().use { out -> input.copyTo(out) }
+                    try {
+                        contentResolver.openInputStream(uri)!!.use { input ->
+                            dest.outputStream().use { out -> input.copyTo(out) }
+                        }
+                        mapOf("path" to dest.absolutePath, "name" to name, "size" to dest.length())
+                    } catch (e: Exception) {
+                        dest.delete() // no half-copied file left in the cache
+                        mapOf("error" to "read", "name" to name)
                     }
-                    mapOf("path" to dest.absolutePath, "name" to name, "size" to dest.length())
-                } catch (e: Exception) {
-                    null
                 }
                 runOnUiThread { result.success(reply) }
             }.start()
@@ -169,32 +178,37 @@ class MainActivity : FlutterActivity(), GamepadsCompatibleActivity {
                 result.success(false)
                 return
             }
+            // true = saved, false = canceled, null = the copy failed.
             Thread {
-                val ok = try {
+                val ok: Boolean? = try {
                     File(savePath).inputStream().use { input ->
                         contentResolver.openOutputStream(uri)!!.use { out -> input.copyTo(out) }
                     }
                     true
                 } catch (e: Exception) {
-                    false
+                    null
                 }
                 runOnUiThread { result.success(ok) }
             }.start()
         }
     }
 
-    private fun queryName(uri: Uri): String {
+    /** Display name and size (null when the provider doesn't say). */
+    private fun queryMeta(uri: Uri): Pair<String, Long?> {
         var name = "file"
+        var size: Long? = null
         try {
             contentResolver.query(uri, null, null, null, null)?.use { c ->
                 if (c.moveToFirst()) {
                     val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     if (ni >= 0 && !c.isNull(ni)) name = c.getString(ni) ?: "file"
+                    val si = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (si >= 0 && !c.isNull(si)) size = c.getLong(si)
                 }
             }
         } catch (e: Exception) {
         }
-        return name
+        return Pair(name, size)
     }
 
     private fun sanitize(n: String): String = n.replace(Regex("[\\\\/:*?\"<>|]"), "_")

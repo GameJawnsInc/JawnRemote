@@ -465,7 +465,10 @@ class _AddHostDialogState extends State<AddHostDialog> {
               decoration: const InputDecoration(labelText: 'Name')),
           TextField(
               controller: _ip,
-              keyboardType: TextInputType.number,
+              // Decimal: a plain number pad has no '.' on iOS and on some
+              // Android keyboards.
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
               textInputAction: TextInputAction.next,
               onChanged: (_) {
                 if (_ipErr != null) setState(() => _ipErr = null);

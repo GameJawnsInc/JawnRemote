@@ -140,6 +140,17 @@ class _ClipboardScreenState extends State<ClipboardScreen> {
     ));
   }
 
+  /// The PC clipboard can be a multi-megabyte log; laying all of it out
+  /// would stall the screen. The full text still goes to the phone clipboard.
+  static String _preview(String s) {
+    const max = 3000;
+    if (s.length <= max) return s;
+    var end = max;
+    final u = s.codeUnitAt(end - 1);
+    if (u >= 0xD800 && u <= 0xDBFF) end--; // don't split an emoji
+    return '${s.substring(0, end)}…\n\n(${s.length - end} more characters)';
+  }
+
   @override
   Widget build(BuildContext context) {
     final pc = widget.client.pcClipboard;
@@ -195,7 +206,7 @@ class _ClipboardScreenState extends State<ClipboardScreen> {
               ),
               child: Text(
                 pc.isNotEmpty
-                    ? pc
+                    ? _preview(pc)
                     : _fetched
                         ? '(no text on the PC clipboard)'
                         : '(tap "Get from PC" to fetch)',

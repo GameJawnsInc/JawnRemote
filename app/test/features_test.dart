@@ -312,7 +312,7 @@ void main() {
         {'name': 'Plex', 'target': 'plex.exe'}
       ];
       client.emit(ConnState.connected);
-      expect(client.appRequests, 2); // already have the PC's list
+      expect(client.appRequests, 3); // refreshed: the PC's list may change
       await tester.pump();
       await tester.tap(find.text('Plex'));
       expect(client.sent, ['launch:plex.exe']);
@@ -367,6 +367,65 @@ void main() {
       await tester.pump(const Duration(milliseconds: 700));
       expect(client.sent, ['key:b', 'key:b']);
       await tester.pumpAndSettle();
+    });
+
+    test('a run stops when its connection ends, even if another starts',
+        () async {
+      final c = FakeClient()..state = ConnState.connected;
+      const m = Macro(label: 'Slow', steps: [
+        MacroStep(type: 'key', value: 'a'),
+        MacroStep(type: 'delay', value: '200'),
+        MacroStep(type: 'key', value: 'f4', mods: ['alt']),
+      ]);
+      final run = runMacro(c, m);
+      await Future.delayed(const Duration(milliseconds: 100));
+      c.session++; // the link dropped and came back (maybe to another PC)
+      await run;
+      expect(c.sent, ['key:a']);
+    });
+
+    testWidgets('an edit saves over the macro it opened, not its old slot',
+        (tester) async {
+      await settings.saveMacros([a, b]);
+      await open(tester, (c) => MacrosScreen(client: c));
+      await tester.longPress(find.text('Beta'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit "Beta"'));
+      await tester.pumpAndSettle();
+      // Meanwhile Alpha goes away (e.g. a delete's Undo landing late).
+      await settings.saveMacros([settings.macros[1]]);
+      await tester.enterText(find.widgetWithText(TextField, 'Name'), 'Gamma');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(settings.macros.map((m) => m.label), ['Gamma']);
+    });
+  });
+
+  group('parseKeyCombo', () {
+    String? p(String s) {
+      final r = parseKeyCombo(s);
+      return r == null ? null : [...r.mods, r.key].join('+');
+    }
+
+    test('reads keys, names and typed-out combos', () {
+      expect(p('C'), 'c');
+      expect(p(' F4 '), 'f4');
+      expect(p('Page Down'), 'pagedown');
+      expect(p('menu_key'), 'menu_key');
+      expect(p('Ctrl+Shift+Esc'), 'ctrl+shift+esc');
+      expect(p('control + alt + del'), 'ctrl+alt+del');
+      expect(p('ctrl+'), 'ctrl++');
+      expect(p('ctrl++'), 'ctrl++');
+      expect(p('+'), '+');
+      expect(p('win'), 'win');
+      expect(p('cmd+space'), 'win+space');
+    });
+
+    test('rejects what the PC cannot press', () {
+      expect(p(''), isNull);
+      expect(p('pgdwn'), isNull);
+      expect(p('a+b'), isNull);
+      expect(p('ctrl+nope'), isNull);
     });
   });
 
@@ -591,6 +650,23 @@ void main() {
       final xLeft = tester.getCenter(find.text('X')).dx - 29;
       expect(left.right, lessThanOrEqualTo(dpadLeft - 8));
       expect(right.right, lessThanOrEqualTo(xLeft - 8));
+      await closePad(tester);
+    });
+
+    testWidgets('a control still held is re-sent after a reconnect',
+        (tester) async {
+      await openPad(tester);
+      await hw(tester, 'button', 'KEYCODE_BUTTON_A', 1.0);
+      expect(client.pads.last[0], _a);
+      final before = client.pads.length;
+      // The link blips; the PC released everything when it dropped.
+      client.emit(ConnState.connecting);
+      await tester.pump(const Duration(milliseconds: 40));
+      client.emit(ConnState.connected);
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(client.pads.length, greaterThan(before));
+      expect(client.pads.last[0], _a);
+      await hw(tester, 'button', 'KEYCODE_BUTTON_A', 0.0);
       await closePad(tester);
     });
 

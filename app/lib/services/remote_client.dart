@@ -52,7 +52,15 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _heartbeatTimer;
   Timer? _probeTimer; // handshake watchdog / app-resume probe
   DateTime _lastInbound = DateTime.fromMillisecondsSinceEpoch(0);
-  final StringBuffer _buf = StringBuffer();
+  // Bytes of a line still arriving. Lines are split on the raw '\n' byte and
+  // decoded whole: decoding each TCP read on its own garbles a character
+  // whose UTF-8 bytes straddle two reads.
+  final BytesBuilder _pending = BytesBuilder(copy: true);
+
+  /// Bumped every time the PC accepts us. Work that outlives one link (a
+  /// macro waiting between steps) checks it so it never carries on into a
+  /// different session — or a different PC.
+  int session = 0;
 
   /// In-flight Quick View screenshot request (one-shot request/response).
   Completer<Uint8List>? _shotPending;
@@ -117,6 +125,10 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
     _failStreak = 0;
     lastError = '';
     authError = '';
+    // The client is shared by every PC: what the last one sent (its app
+    // list, its clipboard) must not show up — or launch — on this one.
+    serverApps = [];
+    pcClipboard = '';
     await _open();
   }
 
@@ -145,7 +157,7 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
       }
       s.setOption(SocketOption.tcpNoDelay, true);
       _sock = s;
-      _buf.clear();
+      _pending.clear();
       _lastInbound = DateTime.now();
       // Bound to this socket: once we drop it ourselves (reconnect, rejected
       // PIN, disconnect) its late onDone/onError must not touch newer state.
@@ -186,20 +198,30 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
 
   void _onData(List<int> data) {
     _lastInbound = DateTime.now(); // any byte proves the link is alive
-    _buf.write(utf8.decode(data, allowMalformed: true));
+    final sock = _sock;
+    var start = 0;
     while (true) {
-      final s = _buf.toString();
-      final i = s.indexOf('\n');
-      if (i < 0) break;
-      final line = s.substring(0, i).trim();
-      _buf
-        ..clear()
-        ..write(s.substring(i + 1));
-      if (line.isEmpty) continue;
-      try {
-        _handle(jsonDecode(line) as Map<String, dynamic>);
-      } catch (_) {}
+      final nl = data.indexOf(0x0A, start);
+      if (nl < 0) break;
+      final List<int> bytes;
+      if (_pending.isEmpty) {
+        bytes = data.sublist(start, nl);
+      } else {
+        _pending.add(data.sublist(start, nl));
+        bytes = _pending.takeBytes();
+      }
+      start = nl + 1;
+      final line = utf8.decode(bytes, allowMalformed: true).trim();
+      if (line.isNotEmpty) {
+        try {
+          _handle(jsonDecode(line) as Map<String, dynamic>);
+        } catch (_) {}
+      }
+      // A frame that dropped the link (a rejected PIN) ends this socket's
+      // input; the rest of the read belongs to nobody.
+      if (!identical(_sock, sock)) return;
     }
+    if (start < data.length) _pending.add(data.sublist(start));
   }
 
   void _handle(Map<String, dynamic> msg) {
@@ -211,6 +233,7 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
           _retry = 0;
           _failStreak = 0;
           _everConnected = true;
+          session++;
           _probeTimer?.cancel(); // handshake succeeded
           _setState(ConnState.connected);
           _startHeartbeat();
@@ -423,10 +446,24 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
     return s.replaceFirst('SocketException: ', '');
   }
 
+  /// Bumped whenever a click goes out, since a click can move the PC's text
+  /// caret. The keyboard panel then forgets what it typed, so the phone
+  /// keyboard can't rewrite that text (autocorrect, a re-picked swipe word)
+  /// with backspaces at the new caret position.
+  final ValueNotifier<int> caretMoved = ValueNotifier<int>(0);
+
   // ---- input API ----
   void move(int dx, int dy) => _sendRaw({'t': 'm', 'x': dx, 'y': dy});
-  void click([String b = 'left']) => _sendRaw({'t': 'click', 'b': b});
-  void mouseDown([String b = 'left']) => _sendRaw({'t': 'down', 'b': b});
+  void click([String b = 'left']) {
+    caretMoved.value++;
+    _sendRaw({'t': 'click', 'b': b});
+  }
+
+  void mouseDown([String b = 'left']) {
+    caretMoved.value++;
+    _sendRaw({'t': 'down', 'b': b});
+  }
+
   void mouseUp([String b = 'left']) => _sendRaw({'t': 'up', 'b': b});
   void scroll(int dy, [int dx = 0]) => _sendRaw({'t': 'scroll', 'y': dy, 'x': dx});
   void text(String s) => _sendRaw({'t': 'text', 's': s});
@@ -559,6 +596,7 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     disconnect();
+    caretMoved.dispose();
     super.dispose();
   }
 }
