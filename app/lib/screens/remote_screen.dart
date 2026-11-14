@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import '../app_scope.dart';
 import '../models/host.dart';
@@ -6,12 +5,14 @@ import '../services/file_transfer.dart';
 import '../services/remote_client.dart';
 import '../services/hardware_volume.dart';
 import '../services/wol.dart';
+import '../widgets/hold_repeat_button.dart';
 import '../widgets/trackpad.dart';
 import '../widgets/keyboard_bar.dart';
 import 'apps_screen.dart';
 import 'clipboard_screen.dart';
 import 'files_screen.dart';
 import 'gamepad_screen.dart';
+import 'jawnplay_screen.dart';
 import 'macros_screen.dart';
 import 'presentation_screen.dart';
 import 'settings_screen.dart';
@@ -668,7 +669,8 @@ class _MouseButtons extends StatelessWidget {
 
 /// Media transport + system-volume controls. Everything is sent as a named key
 /// the server maps to the VK_MEDIA_* / VK_VOLUME_* virtual keys. Volume up/down
-/// repeat while held.
+/// repeat while held. A row on top opens the JawnPlay remote, which talks to
+/// JawnPlay itself (title, seek bar, player volume) instead of media keys.
 class _MediaBar extends StatelessWidget {
   final RemoteClient client;
   const _MediaBar({required this.client});
@@ -692,6 +694,11 @@ class _MediaBar extends StatelessWidget {
       color: const Color(0xFF0E1116),
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
+        // Slim on purpose: a tenth feature tile would narrow every other one.
+        _JawnPlayRow(
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => JawnPlayScreen(client: client))),
+        ),
         // Transport
         Row(children: [
           _tap(Icons.skip_previous, 'mediaprev'),
@@ -703,8 +710,9 @@ class _MediaBar extends StatelessWidget {
         Row(children: [
           Expanded(
             flex: 3,
-            child: _HoldRepeatButton(
+            child: HoldRepeatButton(
               icon: Icons.volume_down,
+              label: 'Volume down',
               onFire: () => client.key('volumedown'),
             ),
           ),
@@ -723,8 +731,9 @@ class _MediaBar extends StatelessWidget {
           ),
           Expanded(
             flex: 3,
-            child: _HoldRepeatButton(
+            child: HoldRepeatButton(
               icon: Icons.volume_up,
+              label: 'Volume up',
               onFire: () => client.key('volumeup'),
             ),
           ),
@@ -734,56 +743,33 @@ class _MediaBar extends StatelessWidget {
   }
 }
 
-/// A tonal button that fires once on press and then repeats while held —
-/// natural for nudging the volume.
-class _HoldRepeatButton extends StatefulWidget {
-  final IconData icon;
-  final VoidCallback onFire;
-  const _HoldRepeatButton({required this.icon, required this.onFire});
-  @override
-  State<_HoldRepeatButton> createState() => _HoldRepeatButtonState();
-}
-
-class _HoldRepeatButtonState extends State<_HoldRepeatButton> {
-  Timer? _delay;
-  Timer? _repeat;
-
-  void _start() {
-    widget.onFire(); // immediate step
-    _delay?.cancel();
-    _delay = Timer(const Duration(milliseconds: 350), () {
-      _repeat?.cancel();
-      _repeat = Timer.periodic(
-          const Duration(milliseconds: 110), (_) => widget.onFire());
-    });
-  }
-
-  void _stop() {
-    _delay?.cancel();
-    _repeat?.cancel();
-    _delay = null;
-    _repeat = null;
-  }
-
-  @override
-  void dispose() {
-    _stop();
-    super.dispose();
-  }
+/// "JawnPlay ›": the Media panel's way into the JawnPlay remote.
+class _JawnPlayRow extends StatelessWidget {
+  final VoidCallback onTap;
+  const _JawnPlayRow({required this.onTap});
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.all(4),
-      child: SizedBox(
-        height: 54,
-        child: Listener(
-          onPointerDown: (_) => _start(),
-          onPointerUp: (_) => _stop(),
-          onPointerCancel: (_) => _stop(),
-          child: FilledButton.tonal(
-            onPressed: () {}, // visual feedback only; firing handled above
-            child: Icon(widget.icon, size: 26),
+      padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+      child: Material(
+        color: const Color(0xFF161C24),
+        borderRadius: BorderRadius.circular(10),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(children: [
+              Icon(Icons.smart_display, size: 18, color: Color(0xFF4F8CFF)),
+              SizedBox(width: 10),
+              Expanded(
+                child: Text('JawnPlay',
+                    style:
+                        TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+              ),
+              Icon(Icons.chevron_right, size: 18, color: Colors.white38),
+            ]),
           ),
         ),
       ),

@@ -36,6 +36,7 @@ import screen_win
 import filexfer as fx
 import web_remote
 import gamepad_win as pad
+import jawnplay_bridge as jp
 
 APP = "JawnRemote"
 VERSION = 1
@@ -57,12 +58,29 @@ HANDSHAKE_TIMEOUT = 20
 # the GUI's "Send file" could target.
 APP_IDLE_TIMEOUT = 20
 
+# Seconds a connection's next frame waits for a quick-launch to return (see
+# Handler._hold_for_launch). Well under the ~9 s of silence after which the
+# phone drops the link, and the 3 s it gives a ping when it comes back to the
+# foreground.
+LAUNCH_HOLD = 2.0
+
+# What this server can do beyond the base protocol, advertised in both welcome
+# messages (app and browser). "launch": a quick-launch frame that carries an id
+# is answered with "launched" frames (see _LaunchReplies).
+CAPS = {**jp.CAPS, "launch": 1}
+
 _print_lock = threading.Lock()
 
 
 def log(*a):
+    # Never raises: a line the output can't take (a phone name or launch target
+    # its code page can't encode when output is redirected, a closed pipe) must
+    # not cost a reply or drop the connection that logged it.
     with _print_lock:
-        print(*a, flush=True)
+        try:
+            print(*a, flush=True)
+        except (OSError, ValueError):   # UnicodeEncodeError is a ValueError
+            pass
 
 
 def get_lan_ips():
@@ -119,7 +137,70 @@ def _xfer_err(e):
     return str(e)
 
 
+def _launch_done(target, ok):
+    """How a quick-launch went (called from its own thread by lch.start)."""
+    if ok:
+        log(f"    launch: {target}")
+    else:
+        log(f"    launch failed (not found or cancelled?): {target}")
+
+
+class _LaunchReplies:
+    """The {"t":"launched","id":...,"state":...} frames for one quick-launch
+    frame that carried an id.
+
+    Exactly one final state ("ok", "failed", "already", "busy"), and at most
+    one "waiting" (still running when the hold ran out: most likely a prompt at
+    the PC), always before the final. The hold (or its timer) and the launch
+    thread can reach the 2 s boundary together, so both send under one lock:
+    a "waiting" that loses the race to the final is dropped, not sent after it."""
+
+    def __init__(self, reply, rid):
+        self._reply = reply             # the connection's locked writer
+        self._rid = rid                 # echoed exactly as sent (int or string)
+        self._lock = threading.Lock()
+        self._final = False
+        self._waited = False
+        self._timer = None
+
+    def _send(self, state):
+        self._reply({"t": "launched", "id": self._rid, "state": state})
+
+    def waiting(self):
+        with self._lock:
+            if self._final or self._waited:
+                return
+            self._waited = True
+            self._send("waiting")
+
+    def waiting_after(self, seconds):
+        """waiting() in `seconds` unless the final has gone by then: for a
+        launch that doesn't hold its connection (see Handler._hold_for_launch)."""
+        timer = threading.Timer(seconds, self.waiting)
+        timer.daemon = True
+        with self._lock:
+            if self._final:
+                return
+            self._timer = timer
+        try:
+            timer.start()
+        except RuntimeError:            # no thread to spare: the final still comes
+            pass
+
+    def final(self, state):
+        with self._lock:
+            if self._final:
+                return
+            self._final = True
+            timer, self._timer = self._timer, None
+            self._send(state)
+        if timer is not None:
+            timer.cancel()
+
+
 class Handler(socketserver.StreamRequestHandler):
+    caps = CAPS                         # sent in the welcome (app and browser)
+
     def setup(self):
         super().setup()
         try:
@@ -138,6 +219,13 @@ class Handler(socketserver.StreamRequestHandler):
         self._send_stop = False
         self._send_done = None
         self._closed = False            # socket gone: wakes a push to fail fast
+        self._jp = None                 # JawnPlay request worker (on first jp frame)
+        self._launch_stuck = None       # Event of a launch that outlived its hold (set once it returns)
+        # This connection's locked writer for replies that come from do_input
+        # (shared with the browser path, which swaps in its WebSocket writer
+        # on upgrade) or from another thread. Writing to a closed socket is a
+        # no-op.
+        self.reply = self.send
 
     def send(self, obj):
         data = (json.dumps(obj) + "\n").encode("utf-8")
@@ -145,7 +233,7 @@ class Handler(socketserver.StreamRequestHandler):
             try:
                 self.wfile.write(data)
                 self.wfile.flush()
-            except OSError:
+            except (OSError, ValueError):  # ValueError: wfile already closed
                 pass
 
     def handle(self):
@@ -219,6 +307,10 @@ class Handler(socketserver.StreamRequestHandler):
             with self._send_cv:
                 self._closed = True
                 self._send_cv.notify_all()
+            # Queued JawnPlay requests are dropped unanswered; one in flight
+            # finishes on its own thread and its reply is discarded.
+            if self._jp is not None:
+                self._jp.stop()
             # Failsafe: if this connection drove a virtual gamepad, release all
             # inputs the moment the socket drops or is reaped -- otherwise a
             # held stick/button stays held (character runs forever). The pad
@@ -295,11 +387,20 @@ class Handler(socketserver.StreamRequestHandler):
                 mac = ""
             return {"t": "welcome", "ok": True, "server": self.server.server_name,
                     "app": APP, "v": VERSION,
-                    "mac": mac or getattr(self.server, "mac", "")}
+                    "mac": mac or getattr(self.server, "mac", ""),
+                    "caps": dict(self.caps)}
         if t == "ping":
             return {"t": "pong"}
         if not self.authed:
             return {"t": "error", "err": "unauthorized"}
+        if t == "jp":
+            # JawnPlay can take seconds to answer: queue it so this read loop
+            # (mouse, keys, pings) never waits. The reply comes later.
+            if self._jp is None:
+                self._jp = jp.JpWorker(send=self.send, closed=lambda: self._closed,
+                                       log=log)
+            self._jp.submit(msg)
+            return None
         if t == "getapps":
             return {"t": "apps", "apps": appstore.load_apps()}
         if t == "clipget":
@@ -369,11 +470,39 @@ class Handler(socketserver.StreamRequestHandler):
             if pwr.power(action):
                 log(f"    power: {action}")
         elif t == "launch":
+            # On its own thread: ShellExecute can wait on a security prompt at
+            # the PC, and this loop must keep reading mouse and keyboard input.
             target = msg.get("target", "")
-            if lch.launch(target):
-                log(f"    launch: {target}")
-            else:
-                log(f"    launch failed (not found?): {target}")
+            # A frame with an id is answered with how it went ("launched");
+            # one without (apps from before replies) gets nothing, as before.
+            rid = msg.get("id")
+            replies = None if rid is None else _LaunchReplies(self.reply, rid)
+            returned = threading.Event()
+
+            def done(tgt, ok):
+                # The answer goes out before the log line: one that can't be
+                # written (output redirected in a code page that can't spell
+                # the target) must cost only itself, not the id's final.
+                # Before `returned`: a launch that returns within the hold
+                # has its answer out before this connection's next frame.
+                try:
+                    if replies is not None:
+                        replies.final("ok" if ok else "failed")
+                finally:
+                    try:
+                        _launch_done(tgt, ok)
+                    finally:
+                        returned.set()
+            started = lch.start(target, done)
+            if started == "started":
+                self._hold_for_launch(returned, replies)
+                return
+            if replies is not None:     # nothing started ("empty": nothing to open)
+                replies.final("failed" if started == "empty" else started)
+            if started == "already":
+                log(f"    launch: still starting: {target}")
+            elif started == "busy":
+                log(f"    launch skipped (too many still starting): {target}")
         elif t == "clipset":
             s = msg.get("s", "")
             if isinstance(s, str) and clip.set_text(s):
@@ -386,6 +515,27 @@ class Handler(socketserver.StreamRequestHandler):
         elif t == "paddisconnect":
             pad.unplug()
             self._pad_active = False
+
+    def _hold_for_launch(self, returned, replies=None):
+        """Let a quick-launch return before this connection's next frame, as
+        when ShellExecute ran inline here: a macro's keys after a launch reach
+        what it opened, and two launches open in the order sent. But only for
+        LAUNCH_HOLD: one waiting on a prompt at the PC must not stall this loop
+        until the phone gives up on the link. While one is waiting like that,
+        later launches don't hold at all, so the holds can't add up.
+
+        A launch still running after LAUNCH_HOLD is reported to the client as
+        "waiting" (if its frame had an id): at the end of the hold, or by a
+        timer when it isn't held."""
+        stuck = self._launch_stuck
+        if stuck is not None and not stuck.is_set():
+            if replies is not None:
+                replies.waiting_after(LAUNCH_HOLD)
+            return
+        if not returned.wait(LAUNCH_HOLD):
+            self._launch_stuck = returned
+            if replies is not None:
+                replies.waiting()
 
     def do_file(self, t, msg):
         """Handle one file-transfer frame (either direction). Returns a reply

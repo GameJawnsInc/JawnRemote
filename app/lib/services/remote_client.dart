@@ -6,6 +6,51 @@ import 'package:flutter/widgets.dart';
 
 enum ConnState { disconnected, connecting, connected, authFailed, error }
 
+/// The PC's word on one [RemoteClient.launch] (`t:"launched"`), from servers
+/// with [RemoteClient.launchReplies].
+@immutable
+class LaunchReply {
+  const LaunchReply(this.id, this.state);
+
+  /// The id [RemoteClient.launch] returned.
+  final int id;
+
+  /// One of [ok], [failed], [waiting], [already], [busy].
+  final String state;
+
+  /// Opened.
+  static const String ok = 'ok';
+
+  /// Not found, couldn't be opened, or the user cancelled a prompt at the PC.
+  static const String failed = 'failed';
+
+  /// Still starting after a couple of seconds: most likely Windows is showing
+  /// a prompt at the PC. Not the last word: [ok] or [failed] follows.
+  static const String waiting = 'waiting';
+
+  /// The same target is still starting from an earlier tap; nothing new
+  /// started.
+  static const String already = 'already';
+
+  /// The PC has too many launches still starting; nothing started.
+  static const String busy = 'busy';
+
+  static const Set<String> states = {ok, failed, waiting, already, busy};
+
+  /// Every state but [waiting] is the last reply for its id.
+  bool get isFinal => state != waiting;
+
+  @override
+  bool operator ==(Object other) =>
+      other is LaunchReply && other.id == id && other.state == state;
+
+  @override
+  int get hashCode => Object.hash(id, state);
+
+  @override
+  String toString() => 'LaunchReply($id, $state)';
+}
+
 /// TCP client speaking the newline-delimited JSON protocol to the PC server.
 ///
 /// Reliability ("rock-solid reconnect"): while [_wantConnected] is true it
@@ -35,6 +80,47 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
   /// Set by [FileTransfer]; receives the file-transfer frames (file*). Kept off
   /// [notifyListeners] so a chunked transfer doesn't churn the whole UI tree.
   void Function(Map<String, dynamic> msg)? onFileFrame;
+
+  /// What this link's server says it can do (the welcome's `caps`, e.g.
+  /// `{"jp": 1}`). Empty for older servers; reset on every new socket.
+  Map<String, dynamic> caps = const {};
+
+  /// The PC's server relays JawnPlay commands (`caps.jp`). Says nothing about
+  /// whether JawnPlay itself is installed or running.
+  bool get jawnPlaySupported {
+    final v = caps['jp'];
+    return v is num && v >= 1;
+  }
+
+  // JawnPlay replies (`t:"jp"`). A stream rather than notifyListeners, like
+  // onFileFrame: the JawnPlay screen polls every second, and RemoteScreen
+  // (trackpad included) rebuilds on every client notification.
+  final StreamController<Map<String, dynamic>> _jpFrames =
+      StreamController<Map<String, dynamic>>.broadcast();
+
+  /// Every JawnPlay reply from the PC, for [JawnPlayController].
+  Stream<Map<String, dynamic>> get jpFrames => _jpFrames.stream;
+
+  /// The PC's server says how each [launch] went (`caps.launch`), on
+  /// [launchEvents]. Older servers say nothing.
+  bool get launchReplies {
+    final v = caps['launch'];
+    return v is num && v >= 1;
+  }
+
+  // Launch replies, off notifyListeners like jpFrames.
+  final StreamController<LaunchReply> _launchEvents =
+      StreamController<LaunchReply>.broadcast();
+
+  /// How each [launch] went, for servers with [launchReplies]. Ids are never
+  /// reused, and only the live socket's frames get here, so a reply always
+  /// belongs to a launch sent on the current link; a launch whose link
+  /// dropped first is never answered.
+  Stream<LaunchReply> get launchEvents => _launchEvents.stream;
+
+  // Ids for launch(); never reset, so a reply can't be taken for a newer
+  // launch's.
+  int _launchSeq = 0;
 
   String _host = '';
   int _port = 8770;
@@ -147,6 +233,7 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
     _reconnectTimer?.cancel();
     _stopTimers();
     _cleanupSocket();
+    caps = const {}; // the next welcome says what this server can do
     _setState(ConnState.connecting);
     try {
       final s = await Socket.connect(_host, _port,
@@ -230,6 +317,8 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
         if (msg['ok'] == true) {
           serverName = (msg['server'] ?? _host).toString();
           serverMac = (msg['mac'] ?? '').toString();
+          final c = msg['caps'];
+          caps = c is Map<String, dynamic> ? c : const {};
           _retry = 0;
           _failStreak = 0;
           _everConnected = true;
@@ -300,6 +389,16 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
       case 'fileend':
       case 'fileabort':
         onFileFrame?.call(msg);
+        break;
+      case 'jp':
+        _jpFrames.add(msg);
+        break;
+      case 'launched':
+        // The server echoes our id as sent (always an int).
+        final id = msg['id'], st = msg['state'];
+        if (id is int && st is String && LaunchReply.states.contains(st)) {
+          _launchEvents.add(LaunchReply(id, st));
+        }
         break;
     }
   }
@@ -470,7 +569,16 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
   void key(String k, [List<String> mods = const []]) =>
       _sendRaw({'t': 'key', 'k': k, 'm': mods});
   void power(String action) => _sendRaw({'t': 'power', 'action': action});
-  void launch(String target) => _sendRaw({'t': 'launch', 'target': target});
+
+  /// Open [target] (an app, file or URL) on the PC. Returns the launch's id;
+  /// a server with [launchReplies] says how it went on [launchEvents]. Older
+  /// servers ignore the id.
+  int launch(String target) {
+    final id = ++_launchSeq;
+    _sendRaw({'t': 'launch', 'target': target, 'id': id});
+    return id;
+  }
+
   void requestApps() => _sendRaw({'t': 'getapps'});
   void sendClipboard(String text) => _sendRaw({'t': 'clipset', 's': text});
   void requestClipboard() => _sendRaw({'t': 'clipget'});
@@ -575,6 +683,21 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
     return c.future;
   }
 
+  // ---- JawnPlay (relayed by the PC's server; see JAWNPLAY_PROTOCOL.md) ----
+  /// Send JawnPlay command [cmd] with its [args]. The reply comes back on
+  /// [jpFrames] carrying [id] when one is given. [bulk] puts it on the
+  /// server's slow lane (big replies), out of the way of transport commands.
+  void jp(String cmd,
+          {Map<String, dynamic>? args, int? id, bool bulk = false}) =>
+      _sendRaw({
+        ...?args,
+        // After the args, so an argument can't change where the frame goes.
+        't': 'jp',
+        'cmd': cmd,
+        'id': ?id,
+        if (bulk) 'lane': 'bulk',
+      });
+
   // ---- file transfer (chunked; driven by FileTransfer) ----
   void fileBegin(String id, String name, int size) =>
       _sendRaw({'t': 'filebeg', 'id': id, 'name': name, 'size': size});
@@ -597,6 +720,8 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     disconnect();
     caretMoved.dispose();
+    _jpFrames.close();
+    _launchEvents.close();
     super.dispose();
   }
 }

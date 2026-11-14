@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/remote_client.dart';
@@ -8,7 +10,8 @@ import '../services/remote_client.dart';
 /// fetched over the connection. Older servers that don't support it return
 /// nothing, so we fall back to a built-in default set. Tapping sends the
 /// server's `launch` command; drive playback afterward with the trackpad +
-/// Media controls.
+/// Media controls. A server that answers launches (`caps.launch`) says when
+/// one is stuck on a prompt at the PC or didn't open, and that shows here.
 class AppsScreen extends StatefulWidget {
   final RemoteClient client;
   const AppsScreen({super.key, required this.client});
@@ -17,8 +20,20 @@ class AppsScreen extends StatefulWidget {
   State<AppsScreen> createState() => _AppsScreenState();
 }
 
+/// A launch from this screen still to hear about.
+class _Pending {
+  _Pending(this.name);
+  final String name;
+  bool waited = false; // the PC said it's waiting on a prompt
+}
+
 class _AppsScreenState extends State<AppsScreen> {
   bool _wasConnected = false;
+  int _session = 0;
+  StreamSubscription<LaunchReply>? _replies;
+
+  // By launch id, oldest first.
+  final Map<int, _Pending> _pending = {};
 
   @override
   void initState() {
@@ -26,12 +41,15 @@ class _AppsScreenState extends State<AppsScreen> {
     // Pull the PC-configured list; the handler updates serverApps + notifies.
     widget.client.requestApps();
     _wasConnected = widget.client.isConnected;
+    _session = widget.client.session;
     widget.client.addListener(_onClient);
+    _replies = widget.client.launchEvents.listen(_onReply);
   }
 
   @override
   void dispose() {
     widget.client.removeListener(_onClient);
+    _replies?.cancel();
     super.dispose();
   }
 
@@ -41,10 +59,40 @@ class _AppsScreenState extends State<AppsScreen> {
     final c = widget.client;
     if (c.isConnected && !_wasConnected) c.requestApps();
     _wasConnected = c.isConnected;
+    // Launches sent on a link that's gone are never answered.
+    if (c.session != _session || !c.isConnected) _pending.clear();
+    _session = c.session;
+  }
+
+  // This screen's snackbar while it's up, and whether the user has left.
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _shown;
+  bool _left = false;
+
+  void _snack(String msg, {Duration duration = const Duration(seconds: 3)}) {
+    if (!mounted || _left) return;
+    final messenger = ScaffoldMessenger.of(context)..clearSnackBars();
+    final shown = _shown = messenger.showSnackBar(SnackBar(
+      content: Text(msg),
+      duration: duration,
+      behavior: SnackBarBehavior.floating,
+    ));
+    shown.closed.then((_) {
+      if (identical(_shown, shown)) _shown = null;
+    });
+  }
+
+  /// Snackbars outlive routes. Going back to the remote, a long one from
+  /// here ("waiting on the PC… answer the prompt there") would sit over the
+  /// mouse buttons the user went back to answer that prompt with.
+  void _onPop(bool didPop, Object? _) {
+    if (!didPop) return;
+    _left = true; // a reply during the exit animation stays quiet too
+    if (_shown != null) ScaffoldMessenger.of(context).clearSnackBars();
   }
 
   void _open(_AppEntry app) {
-    if (!widget.client.isConnected) {
+    final client = widget.client;
+    if (!client.isConnected) {
       ScaffoldMessenger.of(context)
         ..clearSnackBars()
         ..showSnackBar(const SnackBar(
@@ -54,14 +102,41 @@ class _AppsScreenState extends State<AppsScreen> {
       return;
     }
     HapticFeedback.lightImpact();
-    widget.client.launch(app.target);
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(SnackBar(
-        content: Text('Opening ${app.name} on the PC…'),
-        duration: const Duration(milliseconds: 1400),
-        behavior: SnackBarBehavior.floating,
-      ));
+    final id = client.launch(app.target);
+    if (client.launchReplies) {
+      _pending[id] = _Pending(app.name);
+      // A server that never answers mustn't grow this for ever.
+      if (_pending.length > 32) _pending.remove(_pending.keys.first);
+    }
+    _snack('Opening ${app.name} on the PC…',
+        duration: const Duration(milliseconds: 1400));
+  }
+
+  void _onReply(LaunchReply r) {
+    if (!mounted) return;
+    final p = _pending[r.id];
+    if (p == null) return; // not ours (a macro's, JawnPlay's) or forgotten
+    if (!r.isFinal) {
+      p.waited = true;
+      _snack('${p.name} is waiting on the PC. Answer the prompt there.',
+          duration: const Duration(seconds: 8));
+      return;
+    }
+    _pending.remove(r.id);
+    switch (r.state) {
+      case LaunchReply.ok:
+        // "Opening…" already said it; only a wait needs closing off.
+        if (p.waited) _snack('${p.name} is open on the PC.');
+      case LaunchReply.failed:
+        _snack('Couldn\'t open ${p.name} on the PC.',
+            duration: const Duration(seconds: 4));
+      case LaunchReply.already:
+        _snack('${p.name} is still opening on the PC. Check for a prompt there.',
+            duration: const Duration(seconds: 6));
+      case LaunchReply.busy:
+        _snack('The PC is still opening other apps. Try again in a moment.',
+            duration: const Duration(seconds: 4));
+    }
   }
 
   List<_AppEntry> _entries() {
@@ -80,6 +155,13 @@ class _AppsScreenState extends State<AppsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    return PopScope<Object?>(
+      onPopInvokedWithResult: _onPop,
+      child: _scaffold(context),
+    );
+  }
+
+  Widget _scaffold(BuildContext context) {
     return Scaffold(
       backgroundColor: const Color(0xFF0E1116),
       appBar: AppBar(

@@ -201,6 +201,187 @@ void main() {
     expect(client.pcClipboard, 'café \u{1F600} ok');
   });
 
+  group('JawnPlay', () {
+    test('caps come from each welcome; an old server has none', () async {
+      var caps = <String, dynamic>{'jp': 1};
+      pc.onMsg = (m, s) => m['t'] == 'hello'
+          ? {'t': 'welcome', 'ok': true, 'server': 'PC', 'caps': caps}
+          : null;
+      expect(client.jawnPlaySupported, isFalse);
+      await client.connect('127.0.0.1', pc.port, '');
+      expect(await waitFor(() => client.isConnected), isTrue);
+      expect(client.caps, {'jp': 1});
+      expect(client.jawnPlaySupported, isTrue);
+
+      // A reconnect lands on a server without JawnPlay support (reinstalled
+      // with an older version): the old caps must not stick.
+      pc.onMsg = welcomeOk;
+      pc.sockets.first.destroy();
+      expect(await waitFor(() => !client.isConnected), isTrue);
+      expect(await waitFor(() => client.isConnected), isTrue);
+      expect(pc.connections, 2);
+      expect(client.caps, isEmpty);
+      expect(client.jawnPlaySupported, isFalse);
+
+      // caps.jp must be a version number to count.
+      caps = {'jp': 'yes'};
+      pc.onMsg = (m, s) => m['t'] == 'hello'
+          ? {'t': 'welcome', 'ok': true, 'caps': caps}
+          : null;
+      client.disconnect();
+      await client.connect('127.0.0.1', pc.port, '');
+      expect(await waitFor(() => client.isConnected), isTrue);
+      expect(client.jawnPlaySupported, isFalse);
+    });
+
+    test('jp frames reach jpFrames without notifying listeners', () async {
+      pc.onMsg = welcomeOk;
+      await client.connect('127.0.0.1', pc.port, '');
+      expect(await waitFor(() => client.isConnected), isTrue);
+      var notified = 0;
+      client.addListener(() => notified++);
+      final got = <Map<String, dynamic>>[];
+      final sub = client.jpFrames.listen(got.add);
+      final reply = {
+        't': 'jp',
+        'cmd': 'state',
+        'id': 3,
+        'ok': true,
+        'state': {'st': 'playing', 'pos': 1000},
+      };
+      pc.send(pc.sockets.single, reply);
+      pc.send(pc.sockets.single,
+          {'t': 'jp', 'cmd': 'next', 'ok': false, 'err': 'nothing'});
+      expect(await waitFor(() => got.length == 2), isTrue);
+      expect(got.first, reply);
+      expect(got.last['err'], 'nothing');
+      expect(notified, 0);
+      await sub.cancel();
+    });
+
+    test('jp() puts the routing keys after the args', () async {
+      pc.onMsg = welcomeOk;
+      await client.connect('127.0.0.1', pc.port, '');
+      expect(await waitFor(() => client.isConnected), isTrue);
+      client.jp('state', id: 41);
+      client.jp('seek_to', args: {'ms': 754000});
+      client.jp('vol_set',
+          args: {'v': 120, 'quiet': true, 't': 'key', 'cmd': 'x', 'id': 9},
+          id: 7);
+      client.jp('poster', args: {'k': 'c_1'}, bulk: true);
+      expect(await waitFor(() => pc.count('jp') == 4), isTrue);
+      final jp = pc.received.where((m) => m['t'] == 'jp').toList();
+      expect(jp[0], {'t': 'jp', 'cmd': 'state', 'id': 41});
+      expect(jp[1], {'t': 'jp', 'cmd': 'seek_to', 'ms': 754000});
+      expect(jp[2],
+          {'t': 'jp', 'cmd': 'vol_set', 'v': 120, 'quiet': true, 'id': 7});
+      expect(jp[3], {'t': 'jp', 'cmd': 'poster', 'k': 'c_1', 'lane': 'bulk'});
+    });
+  });
+
+  group('launch replies', () {
+    test('every launch carries a fresh id; caps.launch says replies come',
+        () async {
+      Object? launchCap = 1;
+      pc.onMsg = (m, s) => m['t'] == 'hello'
+          ? {
+              't': 'welcome',
+              'ok': true,
+              'caps': {'jp': 1, 'launch': launchCap},
+            }
+          : null;
+      expect(client.launchReplies, isFalse);
+      await client.connect('127.0.0.1', pc.port, '');
+      expect(await waitFor(() => client.isConnected), isTrue);
+      expect(client.launchReplies, isTrue);
+
+      final a = client.launch('notepad.exe');
+      final b = client.launch('https://example.com/a b');
+      expect(b, greaterThan(a));
+      expect(await waitFor(() => pc.count('launch') == 2), isTrue);
+      final sent = pc.received.where((m) => m['t'] == 'launch').toList();
+      expect(sent[0], {'t': 'launch', 'target': 'notepad.exe', 'id': a});
+      expect(sent[1],
+          {'t': 'launch', 'target': 'https://example.com/a b', 'id': b});
+
+      // A reconnect to an older server: no replies to wait for, and the ids
+      // carry on (never one a reply could already be on its way for).
+      pc.onMsg = welcomeOk;
+      pc.sockets.first.destroy();
+      expect(await waitFor(() => !client.isConnected), isTrue);
+      expect(await waitFor(() => client.isConnected), isTrue);
+      expect(client.launchReplies, isFalse);
+      final c = client.launch('x');
+      expect(c, greaterThan(b));
+      expect(await waitFor(() => pc.count('launch') == 3), isTrue);
+      expect(pc.received.lastWhere((m) => m['t'] == 'launch'),
+          {'t': 'launch', 'target': 'x', 'id': c});
+
+      // caps.launch must be a version number to count.
+      launchCap = 'yes';
+      pc.onMsg = (m, s) => m['t'] == 'hello'
+          ? {
+              't': 'welcome',
+              'ok': true,
+              'caps': {'launch': launchCap},
+            }
+          : null;
+      client.disconnect();
+      await client.connect('127.0.0.1', pc.port, '');
+      expect(await waitFor(() => client.isConnected), isTrue);
+      expect(client.launchReplies, isFalse);
+    });
+
+    test('launched frames reach launchEvents; malformed ones are dropped',
+        () async {
+      pc.onMsg = (m, s) => m['t'] == 'hello'
+          ? {
+              't': 'welcome',
+              'ok': true,
+              'caps': {'launch': 1},
+            }
+          : null;
+      await client.connect('127.0.0.1', pc.port, '');
+      expect(await waitFor(() => client.isConnected), isTrue);
+      var notified = 0;
+      client.addListener(() => notified++);
+      final got = <LaunchReply>[];
+      final sub = client.launchEvents.listen(got.add);
+      final s = pc.sockets.single;
+      for (final f in <Map<String, dynamic>>[
+        {'t': 'launched', 'id': 1, 'state': 'waiting'},
+        {'t': 'launched', 'id': '1', 'state': 'ok'}, // not an id we send
+        {'t': 'launched', 'id': 1.5, 'state': 'ok'},
+        {'t': 'launched', 'state': 'ok'}, // no id
+        {'t': 'launched', 'id': 1, 'state': 'exploded'}, // unknown state
+        {'t': 'launched', 'id': 1, 'state': null},
+        {'t': 'launched', 'id': 1, 'state': 7},
+        {'t': 'launched', 'id': 1}, // no state
+        {'t': 'launched', 'id': 1, 'state': 'ok'},
+        {'t': 'launched', 'id': 2, 'state': 'failed'},
+        {'t': 'launched', 'id': 3, 'state': 'already', 'extra': true},
+      ]) {
+        pc.send(s, f);
+      }
+      s.add(utf8.encode('{"t":"launched","id":4,"state":\n')); // cut short
+      s.add(utf8.encode('["launched", 4, "ok"]\n')); // not an object
+      pc.send(s, {'t': 'launched', 'id': 5, 'state': 'busy'});
+      expect(await waitFor(() => got.length == 5), isTrue);
+      await Future.delayed(const Duration(milliseconds: 100));
+      expect(got, const [
+        LaunchReply(1, LaunchReply.waiting),
+        LaunchReply(1, LaunchReply.ok),
+        LaunchReply(2, LaunchReply.failed),
+        LaunchReply(3, LaunchReply.already),
+        LaunchReply(5, LaunchReply.busy),
+      ]);
+      expect(got.map((r) => r.isFinal), [false, true, true, true, true]);
+      expect(notified, 0);
+      expect(client.isConnected, isTrue);
+      await sub.cancel();
+    });
+  });
+
   test('a new connect forgets the last PC\'s apps and clipboard', () async {
     pc.onMsg = (m, s) {
       if (m['t'] == 'clipget') return {'t': 'clip', 's': 'secret on PC A'};

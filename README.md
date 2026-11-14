@@ -140,18 +140,37 @@ Client → server (selected):
 {"t":"text","s":"hello"}                       // type unicode text
 {"t":"key","k":"enter","m":["ctrl"]}           // named key + modifiers
 {"t":"power","action":"lock"}                  // lock|sleep|restart|shutdown|logoff
-{"t":"launch","target":"vlc.exe"}              // launch an app-list entry
+{"t":"launch","target":"vlc.exe","id":7}       // launch an app-list entry (id optional)
 {"t":"clipset","s":"..."}  {"t":"clipget"}     // clipboard sync
 {"t":"displays"}                               // list monitors
 {"t":"shot","display":0}                       // screenshot (display omitted = whole desktop)
+{"t":"jp","cmd":"state","id":41}               // JawnPlay: forwarded to JawnPlay on this PC
+{"t":"jp","cmd":"seek_to","ms":754000}         //   (commands: JAWNPLAY_PROTOCOL.md)
+{"t":"jp","cmd":"status"}  {"t":"jp","cmd":"launch"}  // answered by the server itself
 ```
 Server → client:
 ```jsonc
-{"t":"welcome","ok":true,"server":"JawnPC"}    // or ok:false, err:"bad_pin"
+{"t":"welcome","ok":true,"server":"JawnPC","caps":{"jp":1,"launch":1}}  // or ok:false, err:"bad_pin"
+{"t":"launched","id":7,"state":"waiting"}      // how a launch with an id went (see below)
 {"t":"clip","s":"..."}                         // clipboard contents
 {"t":"displays","list":[{"index":0,"w":1920,"h":1080,"primary":true}, ...]}
 {"t":"shot","w":1600,"h":900,"img":"<base64 png>"}
+{"t":"jp","cmd":"state","id":41,"ok":true,"state":{...}}  // JawnPlay's reply, id echoed
+{"t":"jp","cmd":"status","ok":true,"status":"not_running","msg":"...","ver":"0.6.0"}
+{"t":"jp","cmd":"play","ok":false,"err":"busy","msg":"..."}  // or not_running, starting, ...
 ```
+`caps.jp` in the welcome means the server has the JawnPlay bridge. `jp` replies arrive
+asynchronously (input keeps flowing meanwhile), so match them by `cmd` and `id`.
+
+`caps.launch` means a `launch` frame that carries an `id` is answered on the same
+connection with `{"t":"launched","id":<id as sent>,"state":...}`; a frame without an
+`id` gets no reply (older servers ignore the key). `state` is one of:
+`ok` (opened), `failed` (not found, couldn't be opened, prompt cancelled at the PC,
+or empty target), `already` (the same target is still starting from an earlier tap;
+nothing new started), `busy` (too many launches still starting; nothing started),
+or `waiting` — not final: still running after ~2 s, most likely a prompt on the PC.
+Each id gets exactly one final state, and at most one `waiting` before it.
+
 UDP discovery: client broadcasts `{"t":"discover","app":"JawnRemote"}` to port 8770;
 the server replies with its name and address.
 

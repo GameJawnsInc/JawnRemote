@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jawnremote/app_scope.dart';
 import 'package:jawnremote/models/host.dart';
 import 'package:jawnremote/screens/connect_screen.dart';
+import 'package:jawnremote/screens/jawnplay_screen.dart';
 import 'package:jawnremote/screens/presentation_screen.dart';
 import 'package:jawnremote/screens/remote_screen.dart';
 import 'package:jawnremote/services/discovery.dart';
@@ -388,6 +389,24 @@ void main() {
       tester.view.viewInsets = FakeViewPadding.zero; // keyboard dismissed
       await settle(tester);
       expect(find.text('F1'), findsOneWidget);
+    });
+
+    testWidgets('the Media panel opens the JawnPlay remote', (tester) async {
+      await openRemote(tester);
+      client.emit(ConnState.connected);
+      await settle(tester);
+      expect(find.text('JawnPlay'), findsNothing); // the panel is closed
+      await tester.tap(find.text('Media'));
+      await settle(tester);
+      await tester.tap(find.text('JawnPlay'));
+      await settle(tester);
+      expect(find.byType(JawnPlayScreen), findsOneWidget);
+      // This PC's server predates the JawnPlay relay (no caps.jp).
+      expect(find.text('Update JawnRemote on your PC'), findsOneWidget);
+      nav.currentState!.pop();
+      await settle(tester);
+      expect(find.byType(JawnPlayScreen), findsNothing);
+      expect(find.byType(RemoteScreen), findsOneWidget);
     });
 
     testWidgets('the Swipe typing setting reaches the text field',

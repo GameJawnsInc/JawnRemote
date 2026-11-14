@@ -7,6 +7,9 @@ import 'package:flutter/services.dart';
 /// [onVolume]. Call [setIntercept] to turn capture on (while connected) or off
 /// (so the buttons change the phone's own volume as usual). No-ops on platforms
 /// without the native handler (e.g. iOS) — the on-screen buttons still work.
+///
+/// A screen pushed over the owner (JawnPlay: the player's volume rather than
+/// the PC's) can take the rocker over for a while with [overrideVolume].
 class HardwareVolume {
   static const _channel = MethodChannel('jawnremote/volume');
 
@@ -14,18 +17,39 @@ class HardwareVolume {
   /// while interception is enabled.
   void Function(String direction)? onVolume;
 
+  // Newest last. Static because the overriding screen can't reach the
+  // owner's instance, and there must only be one (see below).
+  static final List<_Override> _overrides = [];
+
   HardwareVolume() {
     _channel.setMethodCallHandler((call) async {
       switch (call.method) {
         case 'volumeUp':
-          onVolume?.call('up');
+          _fire('up');
           break;
         case 'volumeDown':
-          onVolume?.call('down');
+          _fire('down');
           break;
       }
       return null;
     });
+  }
+
+  void _fire(String direction) {
+    for (final o in _overrides.reversed) {
+      if (o.handler(direction)) return;
+    }
+    onVolume?.call(direction);
+  }
+
+  /// Offer each rocker press to [handler] before [onVolume]; it returns true
+  /// when it used the press. Pressing still only reaches us while capture is
+  /// on (i.e. while connected). Overrides stack, newest first. Call the
+  /// returned function to remove this one (safe to call twice).
+  static VoidCallback overrideVolume(bool Function(String direction) handler) {
+    final o = _Override(handler);
+    _overrides.add(o);
+    return () => _overrides.remove(o);
   }
 
   Future<void> setIntercept(bool enabled) async {
@@ -54,4 +78,10 @@ class HardwareVolume {
       await _channel.invokeMethod('setPadCapture', on);
     } catch (_) {}
   }
+}
+
+// A wrapper so removal goes by identity, even if one handler is added twice.
+class _Override {
+  final bool Function(String direction) handler;
+  _Override(this.handler);
 }

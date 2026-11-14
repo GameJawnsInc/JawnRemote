@@ -16,6 +16,9 @@ import input_win as inp
 
 PIN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pin.txt")
 
+JP_STATUSES = ("ready", "starting", "attention", "unavailable", "old", "not_running",
+               "not_installed")
+
 
 def read_pin():
     try:
@@ -76,7 +79,29 @@ def main():
     c.send(t="ping")
     check("ping -> pong", c.recv().get("t") == "pong")
 
-    # 3. mouse move -- verify the cursor actually moved right
+    # 3. JawnPlay bridge: `status` is answered by the server itself, so any of
+    #    its codes passes (JawnPlay running, old, closed or not installed).
+    if (welcome.get("caps") or {}).get("jp") == 1:
+        c.send(t="jp", cmd="status", id=1)
+        r = c.recv()
+        check(f"jp status (status={r.get('status')!r})",
+              r.get("t") == "jp" and r.get("cmd") == "status" and r.get("id") == 1
+              and r.get("ok") is True and r.get("status") in JP_STATUSES)
+    else:
+        check("welcome advertises caps.jp", False)
+
+    # 3b. Quick-launch replies: a launch frame with an id is answered with
+    #     {"t":"launched","id":<id>,"state":...}. An empty target opens
+    #     nothing on the PC and is answered "failed" at once.
+    if (welcome.get("caps") or {}).get("launch") == 1:
+        c.send(t="launch", target="", id=2)
+        r = c.recv()
+        check(f"launch reply (state={r.get('state')!r})",
+              r == {"t": "launched", "id": 2, "state": "failed"})
+    else:
+        check("welcome advertises caps.launch", False)
+
+    # 4. mouse move -- verify the cursor actually moved right
     x0, y0 = inp.get_cursor_pos()
     for _ in range(10):
         c.send(t="m", x=10, y=0)
@@ -89,12 +114,12 @@ def main():
         c.send(t="m", x=-10, y=0)
         time.sleep(0.005)
 
-    # 4. scroll (no crash / no error response)
+    # 5. scroll (no crash / no error response)
     c.send(t="scroll", y=-120)
     c.send(t="scroll", y=120)
     check("scroll sent", True)
 
-    # 5. optional text typing
+    # 6. optional text typing
     if args.text:
         print(f"  typing {args.text!r} into the focused window in 2s...")
         time.sleep(2)

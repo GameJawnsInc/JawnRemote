@@ -16,6 +16,7 @@ import struct
 
 import apps_store
 import clipboard_win as clip
+import jawnplay_bridge as jp
 import screen_win
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -114,6 +115,9 @@ def _websocket(handler, headers, log=print):
         handler.connection.settimeout(WS_IDLE_TIMEOUT)
     except OSError:
         pass
+    # Replies do_input sends (quick-launch "launched", possibly from the launch
+    # thread) now go out as WebSocket frames, not app lines.
+    handler.reply = lambda obj: _ws_send(handler, obj)
     _ws_loop(handler, log)
 
 
@@ -167,11 +171,14 @@ def _ws_send_frame(handler, opcode, payload):
         head = struct.pack("!BBH", 0x80 | opcode, 126, n)
     else:
         head = struct.pack("!BBQ", 0x80 | opcode, 127, n)
-    try:
-        handler.wfile.write(head + payload)
-        handler.wfile.flush()
-    except OSError:
-        pass
+    # The Handler's write lock: JawnPlay replies come from a worker thread, and
+    # two writers interleaving would corrupt the frame stream.
+    with handler._wlock:
+        try:
+            handler.wfile.write(head + payload)
+            handler.wfile.flush()
+        except (OSError, ValueError):   # ValueError: wfile already closed
+            pass
 
 
 def _ws_send(handler, obj):
@@ -183,6 +190,7 @@ def _ws_loop(handler, log=print):
     srv = handler.server
     authed = not srv.require_auth
     who = None
+    jpw = None                          # JawnPlay request worker (on first jp frame)
     log(f"[+] {peer} connected (browser)")
     try:
         while True:
@@ -233,7 +241,8 @@ def _ws_loop(handler, log=print):
                 log(f"    browser hello @ {peer}: OK")
                 srv.on_event("connected", who)
                 _ws_send(handler, {"t": "welcome", "ok": True,
-                                   "server": srv.server_name})
+                                   "server": srv.server_name,
+                                   "caps": dict(handler.caps)})
                 continue
 
             if t == "ping":
@@ -263,6 +272,11 @@ def _ws_loop(handler, log=print):
                 except Exception as e:
                     log(f"    web shot error: {e!r}")
                     _ws_send(handler, {"t": "shot", "err": True})
+            elif t == "jp":
+                # Same frames as the app; replies arrive from the worker thread.
+                if jpw is None:
+                    jpw = jp.JpWorker(send=lambda obj: _ws_send(handler, obj), log=log)
+                jpw.submit(msg)
             elif t in SAFE_INPUT:
                 try:
                     handler.do_input(t, msg)
@@ -271,6 +285,8 @@ def _ws_loop(handler, log=print):
     except (ConnectionError, OSError):
         pass
     finally:
+        if jpw is not None:             # drop queued requests unanswered
+            jpw.stop()
         log(f"[-] {peer} disconnected (browser)")
         if who:
             srv.on_event("disconnected", who)
@@ -535,7 +551,7 @@ PAGE = r"""<!doctype html>
 
   function connect(){
     if(retryT){ clearTimeout(retryT); retryT=null; }
-    retire(); ready=false; shotPending=0; resetTyper();
+    retire(); ready=false; shotPending=0; resetTyper(); forgetLaunches();
     title.textContent="Connecting…"; dot.classList.remove('on');
     if(!login.classList.contains('hidden') && !msg.textContent) msg.textContent='Connecting…';
     var proto = location.protocol==='https:' ? 'wss://' : 'ws://';
@@ -576,6 +592,8 @@ PAGE = r"""<!doctype html>
         else flash(gb,'No text on PC');     // short: a 2-line label would jolt the panel
       } else if(m.t==='apps'){
         renderApps(m.apps||[]);
+      } else if(m.t==='launched'){
+        onLaunched(m);
       } else if(m.t==='displays'){
         onDisplays(m.list||[]);
       } else if(m.t==='shot'){
@@ -828,10 +846,14 @@ PAGE = r"""<!doctype html>
   });
 
   // ---- clipboard ----
-  // Briefly swap a button's label to confirm an action the PC doesn't answer.
-  function flash(b,t){ if(!b.dataset.lbl) b.dataset.lbl=b.textContent;
+  // Briefly swap a button's label to confirm an action (ms: how long; 0 keeps
+  // it until the next flash/unflash). An app button goes back to "Waiting on
+  // PC…" rather than its name while one of its launches still waits there.
+  function rest(b){ return b._waits ? WAITING : b.dataset.lbl; }
+  function flash(b,t,ms){ if(!b.dataset.lbl) b.dataset.lbl=b.textContent;
     clearTimeout(b._ft); b.textContent=t;
-    b._ft=setTimeout(function(){ b.textContent=b.dataset.lbl; },1200); }
+    if(ms!==0) b._ft=setTimeout(function(){ b.textContent=rest(b); },ms||1200); }
+  function unflash(b){ clearTimeout(b._ft); if(b.dataset.lbl) b.textContent=rest(b); }
   document.getElementById('clipsend').onclick=function(){
     if(!ready){ flash(this,'Not connected'); return; }
     send({t:'clipset',s:document.getElementById('clipbox').value});
@@ -841,6 +863,24 @@ PAGE = r"""<!doctype html>
     send({t:'clipget'}); };
 
   // ---- apps ----
+  // Each tap carries an id; the PC answers how it went ("launched"): ok, or
+  // waiting (a prompt is up on the PC) until ok/failed, or already/busy.
+  var WAITING='Waiting on PC…', launchSeq=0,
+      launching=Object.create(null);     // id -> {b: its button, w: waiting}
+  var LAUNCH_MSG={failed:'Couldn’t open',already:'Still opening…',busy:'PC busy, try again'};
+  function onLaunched(m){
+    var l=launching[m.id]; if(!l) return;
+    var b=l.b, st=m.state;
+    if(st==='waiting'){ if(!l.w){ l.w=true; b._waits=(b._waits||0)+1; } flash(b,WAITING,0); return; }
+    if(st!=='ok' && !Object.prototype.hasOwnProperty.call(LAUNCH_MSG,st)) return;  // not a final
+    delete launching[m.id];
+    if(l.w) b._waits--;
+    if(st!=='ok') flash(b,LAUNCH_MSG[st],2500);
+    else if(l.w) unflash(b);              // done waiting: the name again
+  }
+  // A new socket never hears the old one's answers: put waiting buttons back.
+  function forgetLaunches(){ var old=launching; launching=Object.create(null);
+    for(var id in old){ old[id].b._waits=0; unflash(old[id].b); } }
   function renderApps(apps){
     appsLoaded=true;
     var g=document.getElementById('appgrid'); g.innerHTML='';
@@ -850,7 +890,9 @@ PAGE = r"""<!doctype html>
     apps.forEach(function(a){
       var b=document.createElement('button'); b.className='app'; b.textContent=a.name;
       if(a.color) b.style.borderLeftColor='#'+a.color;
-      b.addEventListener('click',function(){ send({t:'launch',target:a.target});
+      b.addEventListener('click',function(){
+        var id=++launchSeq; if(ready) launching[id]={b:b,w:false};
+        send({t:'launch',target:a.target,id:id});
         b.classList.add('sent'); setTimeout(function(){ b.classList.remove('sent'); },600); });
       g.appendChild(b);
     });
