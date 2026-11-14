@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jawnremote/services/remote_client.dart';
@@ -199,6 +200,111 @@ void main() {
     await sock.flush();
     expect(await waitFor(() => client.pcClipboard.isNotEmpty), isTrue);
     expect(client.pcClipboard, 'café \u{1F600} ok');
+  });
+
+  group('big frames', () {
+    // A JawnPlay library page: up to ~260 KB on one line.
+    Map<String, dynamic> libraryFrame(int items, {int id = 7}) => {
+          't': 'jp',
+          'cmd': 'library',
+          'id': id,
+          'ok': true,
+          'rev': '9f2c4e7a10b3d685',
+          'items': [
+            for (var i = 0; i < items; i++)
+              {
+                'k': 'c_${i.toRadixString(16).padLeft(16, '0')}',
+                'kind': i.isEven ? 'show' : 'movie',
+                'title': 'Title $i · café \u{1F600}',
+                'sub': '3 seasons · S02E04 next',
+                'st': 'ready',
+                'eps': 10,
+                'watched': 3,
+              },
+          ],
+        };
+
+    test('one split over 15,000 reads arrives whole, in linear time',
+        () async {
+      final c = RemoteClient();
+      addTearDown(c.dispose);
+      final got = <Map<String, dynamic>>[];
+      final sub = c.jpFrames.listen(got.add);
+      addTearDown(sub.cancel);
+      final big = libraryFrame(12000); // ~1.6 MB
+      final small = {'t': 'jp', 'cmd': 'state', 'id': 8, 'ok': true};
+      // The second frame starts in the big one's last read.
+      final bytes =
+          utf8.encode('${jsonEncode(big)}\n${jsonEncode(small)}\n');
+      expect(bytes.length, greaterThan(1500000));
+      // 100-byte reads, made up front so only the client's work is timed.
+      final reads = [
+        for (var i = 0; i < bytes.length; i += 100)
+          Uint8List.fromList(bytes.sublist(
+              i, i + 100 > bytes.length ? bytes.length : i + 100)),
+      ];
+      final sw = Stopwatch()..start();
+      for (final r in reads) {
+        c.debugReceive(r);
+      }
+      sw.stop();
+      await Future<void>.delayed(Duration.zero);
+      expect(got, hasLength(2));
+      expect(got.first, big);
+      expect(got.last, small);
+      // Re-joining everything so far on every read (the quadratic way) is
+      // ~11 GB of copying here: about 6 s on the dev PC. Linear is ~0.1 s.
+      expect(sw.elapsed, lessThan(const Duration(seconds: 2)),
+          reason: 'took ${sw.elapsed}');
+    });
+
+    test('lines cut exactly at a read\'s edge, and many in one read', () async {
+      final c = RemoteClient();
+      addTearDown(c.dispose);
+      final got = <Map<String, dynamic>>[];
+      final sub = c.jpFrames.listen(got.add);
+      addTearDown(sub.cancel);
+      final a = utf8.encode('${jsonEncode({'t': 'jp', 'cmd': 'a', 'id': 1})}\n');
+      final b = utf8.encode('${jsonEncode({'t': 'jp', 'cmd': 'b', 'id': 2})}\n');
+      c.debugReceive(Uint8List.fromList(a)); // ends on its '\n'
+      c.debugReceive(Uint8List.fromList(b.sublist(0, 5)));
+      c.debugReceive(Uint8List.fromList(b.sublist(5, b.length - 1)));
+      c.debugReceive(Uint8List.fromList([0x0A])); // just the '\n'
+      c.debugReceive(Uint8List.fromList([...a, ...b, ...a])); // three at once
+      c.debugReceive(<int>[...b]); // a plain list works too
+      await Future<void>.delayed(Duration.zero);
+      expect(got.map((m) => m['cmd']), ['a', 'b', 'a', 'b', 'a', 'b']);
+    });
+
+    test('a ~300 KB library reply over the socket in small writes',
+        () async {
+      pc.onMsg = (m, s) => m['t'] == 'hello'
+          ? {
+              't': 'welcome',
+              'ok': true,
+              'server': 'PC',
+              'caps': {'jp': 1}
+            }
+          : null;
+      await client.connect('127.0.0.1', pc.port, '');
+      expect(await waitFor(() => client.isConnected), isTrue);
+      final got = <Map<String, dynamic>>[];
+      final sub = client.jpFrames.listen(got.add);
+      final frame = libraryFrame(2200, id: 41);
+      final bytes = utf8.encode('${jsonEncode(frame)}\n');
+      expect(bytes.length, greaterThan(300000));
+      final sock = pc.sockets.single;
+      for (var i = 0; i < bytes.length; i += 3000) {
+        sock.add(bytes.sublist(
+            i, i + 3000 > bytes.length ? bytes.length : i + 3000));
+        if (i % 30000 == 0) await sock.flush();
+      }
+      await sock.flush();
+      expect(await waitFor(() => got.isNotEmpty), isTrue);
+      expect(got.single, frame);
+      expect(client.isConnected, isTrue);
+      await sub.cancel();
+    });
   });
 
   group('JawnPlay', () {

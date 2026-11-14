@@ -17,6 +17,11 @@ class Settings extends ChangeNotifier {
   // panel. Off = raw key-by-key typing (Android then treats the field like a
   // visible password: no glide typing, nothing learned).
   bool keyboardSuggestions = true;
+  // When the phone starts or resumes something in JawnPlay, bring JawnPlay's
+  // window to the front on the PC (full screen for something new), so it
+  // shows on the TV rather than playing behind other windows. The JawnPlay
+  // screen's Show on TV button works either way.
+  bool jawnPlayToFront = true;
   String deviceName = 'Phone';
   List<RemoteHost> hosts = [];
   List<Macro> macros = [];
@@ -30,6 +35,7 @@ class Settings extends ChangeNotifier {
     tapToClick = _p.getBool('tapToClick') ?? true;
     keepScreenOn = _p.getBool('keepScreenOn') ?? true;
     keyboardSuggestions = _p.getBool('keyboardSuggestions') ?? true;
+    jawnPlayToFront = _p.getBool('jawnPlayToFront') ?? true;
     deviceName = _p.getString('deviceName') ?? 'Phone';
     final raw = _p.getStringList('hosts') ?? [];
     hosts = raw
@@ -83,6 +89,12 @@ class Settings extends ChangeNotifier {
   Future<void> setKeyboardSuggestions(bool v) async {
     keyboardSuggestions = v;
     await _p.setBool('keyboardSuggestions', v);
+    notifyListeners();
+  }
+
+  Future<void> setJawnPlayToFront(bool v) async {
+    jawnPlayToFront = v;
+    await _p.setBool('jawnPlayToFront', v);
     notifyListeners();
   }
 

@@ -146,6 +146,9 @@ Client → server (selected):
 {"t":"shot","display":0}                       // screenshot (display omitted = whole desktop)
 {"t":"jp","cmd":"state","id":41}               // JawnPlay: forwarded to JawnPlay on this PC
 {"t":"jp","cmd":"seek_to","ms":754000}         //   (commands: JAWNPLAY_PROTOCOL.md)
+{"t":"jp","cmd":"present","fs":true,"id":42}   // JawnPlay to the front (+ full screen); see below
+{"t":"jp","cmd":"library","id":43,"lane":"bulk"}  // big replies: the bulk lane (library, episodes)
+{"t":"jp","cmd":"play_ep","k":"e_5d1c09ab37f2e684","id":44}  // ids from those replies
 {"t":"jp","cmd":"status"}  {"t":"jp","cmd":"launch"}  // answered by the server itself
 ```
 Server → client:
@@ -158,9 +161,30 @@ Server → client:
 {"t":"jp","cmd":"state","id":41,"ok":true,"state":{...}}  // JawnPlay's reply, id echoed
 {"t":"jp","cmd":"status","ok":true,"status":"not_running","msg":"...","ver":"0.6.0"}
 {"t":"jp","cmd":"play","ok":false,"err":"busy","msg":"..."}  // or not_running, starting, ...
+{"t":"jp","cmd":"present","id":42,"ok":true,"hwnd":1234,"pid":5678,"state":{...},"front":true}
+{"t":"jp","cmd":"library","id":43,"ok":true,"rev":"9f2c4e7a10b3d685","total":214,"offset":0,
+ "next_offset":null,"sort":"Recently added","items":[{"k":"c_3fa94c1e0b7d2a55",...}],"state":{...}}
 ```
 `caps.jp` in the welcome means the server has the JawnPlay bridge. `jp` replies arrive
 asynchronously (input keeps flowing meanwhile), so match them by `cmd` and `id`.
+`"lane":"bulk"` puts a frame on a second queue per connection, with a 5 s timeout and a
+1 MB reply cap, so a big reply never holds up transport commands and polls. JawnPlay's
+library list comes that way, in pages of at most ~260 KB (`next_offset`), and a show's
+episodes too; items and episodes are named by opaque ids (`c_…`, `e_…`), never by disk
+paths. A snapshot with `lib_rev` comes from a JawnPlay that has them. The browser remote
+shows a JawnPlay tab (now playing and the library) when its welcome has `caps.jp`.
+
+`present` is forwarded like any other command; JawnPlay un-minimizes its window and
+names it (`hwnd`). Once JawnPlay accepts it, the server brings that window to the front
+(Windows lets JawnPlay itself only flash its taskbar button from the background), but
+only a window of the JawnPlay process its sidecar names, never another program's. The
+reply then gains `front`: `true` (in front) or `false`, and with `false` a `front_why`:
+`refused` (Windows said no; JawnPlay's taskbar button flashes), `locked` (the lock
+screen or a UAC prompt has the PC: nothing to click until it's gone), `gone` (no
+JawnPlay window to show, e.g. it's closing) or `error`. `front` is absent when that took
+over ~1 s or another attempt was still running, and on any refusal (`dialog`,
+`unknown_cmd` from an older JawnPlay, ...), which passes through unchanged. A server
+without this just forwards `present`, so its replies never carry `front`.
 
 `caps.launch` means a `launch` frame that carries an `id` is answered on the same
 connection with `{"t":"launched","id":<id as sent>,"state":...}`; a frame without an

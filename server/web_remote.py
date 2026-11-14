@@ -395,6 +395,75 @@ PAGE = r"""<!doctype html>
     .panel[data-panel=touch] .row{flex:0 0 28%;flex-direction:column}
     .panel[data-panel=touch] .row .btn{flex:1}
   }
+  @media (max-width:400px){ .tab{font-size:12px;letter-spacing:0} }
+  /* JawnPlay tab */
+  #jptop{flex:none}
+  #jpbar,#jpline{padding:8px 16px;font-size:14px;line-height:1.35;text-align:center;
+    color:var(--amber);background:#E8A33D1A;border-bottom:1px solid #ffffff14}
+  #jpbar:empty,#jpline:empty{display:none}
+  .jpv{display:flex;flex-direction:column;gap:12px}
+  /* The nav and each view's toolbar stay put while a long list scrolls under them.
+     Sticky stops at the panel's padding edge: -12px puts it flush with the top. */
+  .jphead{position:sticky;top:-12px;z-index:2;flex:none;display:flex;flex-direction:column;
+    gap:8px;margin:-12px -12px 0;padding:12px 12px 8px;background:var(--bg);
+    border-bottom:1px solid #ffffff14}
+  .jpnav{display:flex;gap:8px}
+  .jpnav .btn{flex:1;padding:11px 8px}
+  .jpnav .btn.on{background:var(--accent);color:#08101f}
+  .jpcard{background:var(--card);border-radius:14px;padding:22px 16px;text-align:center;
+    display:flex;flex-direction:column;align-items:center;gap:10px}
+  .jpcard h2{margin:0;font-size:18px}
+  .jpcard p{margin:0;color:var(--muted);font-size:14px;line-height:1.5}
+  .jpcard .btn{align-self:stretch}
+  .jpspin{width:22px;height:22px;border-radius:50%;border:3px solid #ffffff22;
+    border-top-color:var(--accent);animation:jpspin 1s linear infinite}
+  @keyframes jpspin{to{transform:rotate(360deg)}}
+  .jpword{font-size:12px;font-weight:700;letter-spacing:.12em;color:var(--accent)}
+  .jph{font-size:20px;font-weight:700;line-height:1.25;word-break:break-word}
+  .jpsub{color:var(--muted);font-size:14px;line-height:1.4}
+  .jprange{width:100%;margin:0;height:30px;accent-color:var(--accent)}
+  .jptimes{display:flex;justify-content:space-between;margin-top:-6px;color:var(--muted);
+    font-size:13px;font-variant-numeric:tabular-nums}
+  .jptr{display:grid;grid-template-columns:1fr 1fr 1.5fr 1fr 1fr;gap:8px}
+  .jptr .bigbtn{padding:18px 2px;font-size:14px}
+  .bigbtn:disabled,.btn:disabled,.jpb:disabled{opacity:.35;cursor:default}
+  .jpb{padding:11px 14px;border:none;border-radius:10px;background:var(--card);
+    color:var(--ink);font-size:14px;cursor:pointer;touch-action:manipulation}
+  .jpb:active{background:#1F2733}
+  .jpbs{display:flex;flex-wrap:wrap;gap:8px}
+  .jpbs .jpb{flex:1 1 auto}
+  .jpvol{display:flex;align-items:center;gap:10px}
+  .jpbox{background:var(--card);border-radius:12px;padding:12px;display:flex;
+    flex-direction:column;gap:8px}
+  .jpbox .row .btn{padding:12px}
+  .btn.go{background:var(--accent);color:#08101f}
+  #jpq{flex:1;min-width:0;padding:12px;border-radius:12px;border:1px solid #ffffff1f;
+    background:var(--card);color:var(--ink);font-size:16px}
+  .jprow{display:flex;align-items:center;gap:10px;padding:11px 12px;margin-bottom:8px;
+    border-radius:12px;background:var(--card);cursor:pointer;touch-action:manipulation}
+  .jprow:active,.jprow.sent{background:#1F2733}
+  .jprow.dim .jpt{color:var(--muted)}
+  .jprow.hl{box-shadow:inset 3px 0 0 var(--accent)}
+  .jpmain{flex:1;min-width:0}
+  .jpt{font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .jps{margin-top:2px;color:var(--muted);font-size:13px;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap}
+  .jpm{flex:none;color:var(--muted);font-size:13px;font-weight:600;white-space:nowrap}
+  .jpm.b{color:var(--accent)} .jpm.a{color:var(--amber)} .jpm.r{color:var(--red)} .jpm.ok{color:var(--green)}
+  .jplink{flex:none;min-height:44px;padding:0 8px;border:none;background:none;
+    color:var(--accent);font-size:13px;font-weight:600;cursor:pointer;touch-action:manipulation}
+  /* A row's Start over: its own full-height zone at the right edge, apart from the row's tap */
+  .jprow .jplink{align-self:stretch;margin:-11px -12px -11px 0;padding:0 12px;
+    border-left:1px solid #ffffff14}
+  .jplink.arm{color:var(--amber)}
+  .jpsec{margin:14px 2px 8px;color:var(--muted);font-size:12px;letter-spacing:.08em;
+    text-transform:uppercase}
+  /* landscape phone: the sticky bar on one line, so the list keeps the height */
+  @media (max-height:500px){
+    .jphead{flex-direction:row;align-items:center}
+    .jphead>*{flex:1 1 0;min-width:0}
+    .jpnav .btn{padding:8px}
+  }
   .hidden{display:none!important}
 </style>
 </head>
@@ -408,6 +477,7 @@ PAGE = r"""<!doctype html>
   </div>
 
   <header><span id="dot"></span><span id="title">Connecting…</span></header>
+  <div id="jptop" class="hidden"><div id="jpbar"></div><div id="jpline" role="status" aria-live="polite"></div></div>
 
   <main>
     <section class="panel on" data-panel="touch">
@@ -490,6 +560,80 @@ PAGE = r"""<!doctype html>
       </div>
     </section>
 
+    <section class="panel" data-panel="jp" id="jppanel">
+      <div class="jphead hidden" id="jpnav">
+        <div class="jpnav">
+          <button class="btn" id="jpnavnow">Now playing</button>
+          <button class="btn" id="jpnavlib">Library</button>
+        </div>
+        <div class="row hidden" id="jplibtools">
+          <input id="jpq" type="search" placeholder="Search the library" autocomplete="off"
+                 autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Search the library">
+          <button class="jpb" id="jpref">Refresh</button>
+        </div>
+        <div class="hidden" id="jpepnav"><button class="jplink" id="jpepback">&lsaquo; Library</button></div>
+      </div>
+      <div class="jpcard hidden" id="jpcard">
+        <div class="jpspin hidden" id="jpspin"></div>
+        <h2 id="jpch"></h2><p id="jpcp"></p>
+        <button class="btn go hidden" id="jpget">Get JawnPlay</button>
+        <button class="btn go hidden" id="jpopen">Open JawnPlay</button>
+      </div>
+      <div class="jpv hidden" id="jpnow">
+        <div class="jpbox hidden" id="jpprep">
+          <div class="jpword">PREPARING</div><div>Preparing stream…</div>
+          <button class="jpb" id="jpprepx">Cancel</button>
+        </div>
+        <div class="jpcard hidden" id="jpidle">
+          <h2>Nothing playing</h2><p id="jpidlep"></p>
+          <button class="btn go hidden" id="jpcont"></button>
+        </div>
+        <div class="jpv hidden" id="jpplayer">
+          <div><div class="jpword" id="jpword"></div>
+            <div class="jph" id="jptitle"></div><div class="jpsub" id="jpep"></div></div>
+          <input type="range" class="jprange" id="jpseek" min="0" max="1" step="1000" value="0" aria-label="Position">
+          <div class="jptimes"><span id="jppos">0:00</span><span id="jpdur">0:00</span></div>
+          <div class="jptr">
+            <button class="bigbtn" id="jpprev" aria-label="Previous episode">Prev</button>
+            <button class="bigbtn" id="jpback" aria-label="Back 10 seconds">&minus;10&nbsp;s</button>
+            <button class="bigbtn" id="jppp">Play</button>
+            <button class="bigbtn" id="jpfwd" aria-label="Forward 10 seconds">+10&nbsp;s</button>
+            <button class="bigbtn" id="jpnext" aria-label="Next episode">Next</button>
+          </div>
+          <button class="btn go hidden" id="jpintro">Skip intro</button>
+          <div class="jpbox hidden" id="jpup">
+            <div class="jpword">UP NEXT</div><div id="jpupl"></div><div class="jpsub" id="jpupt"></div>
+            <div class="row"><button class="btn" id="jpupx">Cancel</button>
+              <button class="btn go" id="jpupgo">Play now</button></div>
+          </div>
+          <div class="label">Volume <span id="jpvoll"></span></div>
+          <div class="jpvol">
+            <input type="range" class="jprange" id="jpvol" min="0" max="150" step="1" value="0" aria-label="JawnPlay volume">
+            <button class="jpb" id="jpmute">Mute</button>
+          </div>
+          <div class="jpbs">
+            <button class="jpb" id="jpsubs">Subtitles</button>
+            <button class="jpb" id="jpaud">Audio</button>
+            <button class="jpb" id="jpfs">Fullscreen</button>
+          </div>
+        </div>
+      </div>
+      <div class="jpv hidden" id="jplib">
+        <div class="jpsub" id="jpsort"></div>
+        <div class="jpbox hidden" id="jplibbar">The PC is busy. Tap Refresh to try again.</div>
+        <div class="hint hidden" id="jplibmsg"></div>
+        <div id="jplist"></div>
+      </div>
+      <div class="jpv hidden" id="jpeps">
+        <div><div class="jph" id="jpept"></div><div class="jpsub" id="jpeps2"></div></div>
+        <button class="btn go hidden" id="jpepplay"></button>
+        <button class="btn hidden" id="jpepover"></button>
+        <div class="jpbox hidden" id="jpepbar"><div>The PC is busy.</div>
+          <button class="jpb" id="jpepretry">Try again</button></div>
+        <div id="jpeplist"></div>
+      </div>
+    </section>
+
     <section class="panel" data-panel="power">
       <div class="label">Power</div>
       <button class="btn" data-power="lock">Lock</button>
@@ -509,6 +653,7 @@ PAGE = r"""<!doctype html>
     <button class="tab on" data-tab="touch">Touch</button>
     <button class="tab" data-tab="keys">Keys</button>
     <button class="tab" data-tab="media">Media</button>
+    <button class="tab hidden" data-tab="jp" id="jptab">JawnPlay</button>
     <button class="tab" data-tab="power">Power</button>
     <button class="tab" data-tab="apps">Apps</button>
   </nav>
@@ -551,7 +696,7 @@ PAGE = r"""<!doctype html>
 
   function connect(){
     if(retryT){ clearTimeout(retryT); retryT=null; }
-    retire(); ready=false; shotPending=0; resetTyper(); forgetLaunches();
+    retire(); ready=false; shotPending=0; resetTyper(); forgetLaunches(); jpReset();
     title.textContent="Connecting…"; dot.classList.remove('on');
     if(!login.classList.contains('hidden') && !msg.textContent) msg.textContent='Connecting…';
     var proto = location.protocol==='https:' ? 'wss://' : 'ws://';
@@ -570,7 +715,9 @@ PAGE = r"""<!doctype html>
           msg.textContent='';
           dot.classList.add('on'); title.textContent=m.server||'Connected';
           try{ localStorage.setItem('jr_pin', pin); }catch(e){}   // remember for reconnect
-          send({t:'displays'}); }
+          send({t:'displays'});
+          caps=(m.caps && typeof m.caps==='object') ? m.caps : {};   // jp: the JawnPlay tab
+          jpCaps(); jpVisible(); }
         else {
           // Rejected: close this socket and don't auto-retry -- resending a bad
           // PIN in the background only burns the lockout budget.
@@ -599,6 +746,8 @@ PAGE = r"""<!doctype html>
       } else if(m.t==='shot'){
         if(shotPending) shotPending--;
         onShot(m);
+      } else if(m.t==='jp'){
+        jpOnFrame(m);
       }
     };
     s.onclose=function(ev){ if(s!==ws) return; ws=null; ready=false; dot.classList.remove('on');
@@ -638,12 +787,16 @@ PAGE = r"""<!doctype html>
 
   // ---- tabs ----
   function showTab(name){
+    curTab=name;
     Array.prototype.forEach.call(document.querySelectorAll('.tab'),function(b){
       b.classList.toggle('on', b.dataset.tab===name); });
     Array.prototype.forEach.call(document.querySelectorAll('.panel'),function(p){
       p.classList.toggle('on', p.dataset.panel===name); });
     if(name!=='keys'){ var a=document.activeElement; if(a&&a.blur) a.blur(); resetTyper(); }
     if(name==='apps' && !appsLoaded) send({t:'getapps'});
+    document.getElementById('jptop').classList.toggle('hidden', name!=='jp');
+    jpVisible();                        // JawnPlay polls only while its tab shows
+    jpHistSync();                       // its Back entries live only while it shows
   }
   Array.prototype.forEach.call(document.querySelectorAll('.tab'),function(b){
     b.addEventListener('click',function(){ showTab(b.dataset.tab); });
@@ -1029,6 +1182,615 @@ PAGE = r"""<!doctype html>
   window.addEventListener('keydown',function(e){
     if(e.key==='Escape'&&shotOpen) closeShot(); });
 
+  // ---- JawnPlay: now playing + library (JAWNPLAY_PROTOCOL.md §7.11) ----
+  // The phone's jp frames over this socket. State is polled one request at a
+  // time, ~1 s apart, only while this tab is on screen. The library and a
+  // show's episodes come on the bulk lane and stay in memory for the page's
+  // life, refetched only when the snapshot's lib_rev moves. Starting something
+  // brings JawnPlay to the front, full screen, once JawnPlay says it ran.
+  var JP_GET='https://jawnston.com/jawnplay/',
+      JP_STATUSES=['not_installed','not_running','old','starting','attention','unavailable'],
+      JP_GONE='That’s no longer in JawnPlay’s library.',
+      JP_NOLIB='Update JawnPlay on the PC to browse its library.',
+      JP_BUSY='The PC is busy. Try that again.',
+      JP_WORDS={playing:'PLAYING',paused:'PAUSED',ended:'ENDED'};
+  var JP_CARD={
+    checking:['Connecting to JawnPlay…',''],
+    not_installed:['JawnPlay isn’t on this PC','JawnPlay is a free player for your movies '+
+      'and shows, and this page works as its remote. The button opens its download page on the PC.'],
+    not_running:['JawnPlay isn’t open','Open it on the PC to control it from here.'],
+    old:['Update JawnPlay to use phone control','This JawnPlay is too old for the remote: '+
+      'update it on the PC. Meanwhile the Media tab’s play/pause and skip buttons still reach it.'],
+    starting:['Starting JawnPlay…',''],
+    attention:['JawnPlay needs you on the PC','It’s showing a question or a setup window. '+
+      'Answer it on the PC, then come back.'],
+    unavailable:['Phone control isn’t working in JawnPlay','Restart JawnPlay on the PC.']};
+  var JP_NOTHING={next:'There’s no next episode.',prev:'There’s no previous episode.',
+    skip_intro:'There’s no intro to skip right now.',play_continue:'Nothing to continue.',
+    upnext_play:'Up next has already gone.',upnext_cancel:'Up next has already gone.',
+    cancel_stream:'Nothing to cancel.'};
+  var caps={}, curTab='touch';
+  var J={seq:0,status:'checking',smsg:'',s:null,at:0,busy:0,launchUntil:0,
+    pollId:null,pollT:null,tickT:null,lineT:null,view:'now',libTop:0,
+    hold:{},posBase:0,posAt:0,posHold:0,upLeft:0,dragging:false,volDrag:false,
+    volId:null,volPend:null,volT:null,seekId:null,seekPend:null,seekT:null,
+    starts:{},          // request id -> cmd of a start (its present waits on it)
+    ops:{},             // queued op -> 1: present once a snapshot says it ran
+    mine:{},            // queued ops of ours: a failure is shown
+    presents:{},        // present id -> {again}
+    noPresent:false,frontAt:0,
+    lib:null,libIdx:{},acc:null,libId:null,libT:null,libAt:0,libRetry:0,libBusy:false,
+    libNo:false,restarts:0,
+    eps:{},epsLru:[],epsK:null,epsId:null,epsReqK:null,epsT:null,epsAt:0,epsSeen:null,
+    epsRetry:0,epsBusy:false,epsScroll:false,
+    hist:0,             // history entries of ours under the current one (Back)
+    arm:null,armT:null};  // the Start over link a first tap armed: {act,id}
+  function $(id){ return document.getElementById(id); }
+  function jpEl(tag,cls,text){ var e=document.createElement(tag);
+    if(cls) e.className=cls; if(text!=null) e.textContent=text; return e; }
+  function jpShow(id,on){ $(id).classList.toggle('hidden',!on); }
+  function jpFmt(ms){ var t=Math.max(0,Math.floor(ms/1000)), h=Math.floor(t/3600),
+      m=Math.floor(t%3600/60), s=t%60;
+    return (h ? h+':'+(m<10?'0':'') : '')+m+':'+(s<10?'0':'')+s; }
+  function jpAny(o){ for(var k in o) return true; return false; }
+  function jpDialog(t){ return t ? 'JawnPlay has a dialog open on the PC: '+t
+                                 : 'JawnPlay has a dialog open on the PC.'; }
+  function jpErrText(cmd,err,msg){
+    if(err==='unknown_cmd') return 'Update JawnPlay on the PC to use that.';
+    if(msg) return msg;
+    if(err==='nothing') return JP_NOTHING[cmd]||'Nothing to do there.';
+    if(err==='not_ready') return 'Nothing is loaded in JawnPlay.';
+    if(err==='not_downloaded') return 'That part hasn’t downloaded yet.';
+    if(err==='not_found') return JP_GONE;
+    if(err==='bad_args') return 'JawnPlay didn’t understand that.';
+    return 'JawnPlay couldn’t do that.'; }
+  function jpLine(t){ var l=$('jpline'); l.textContent=t; clearTimeout(J.lineT);
+    J.lineT=setTimeout(function(){ l.textContent=''; },4000); }
+  // Refused for a dialog: the banner says so while the snapshot shows it.
+  function jpDialogLine(t){ if(!(J.s && J.s.modal)) jpLine(jpDialog(t)); }
+
+  function jpOn(){ return curTab==='jp' && !document.hidden && ready && !!caps.jp; }
+  function jpSend(cmd,args,bulk){
+    if(!ready){ jpLine('Not connected to the PC.'); return null; }
+    var o={t:'jp',cmd:cmd,id:++J.seq};
+    if(bulk) o.lane='bulk';
+    for(var a in args){ if(args[a]!==undefined) o[a]=args[a]; }
+    send(o); return o.id; }
+  // Player commands only while JawnPlay answers (a tap racing a status change).
+  function jpCmd(cmd,args){ return J.status==='ready' ? jpSend(cmd,args) : null; }
+  // Starts something new: once it has run, JawnPlay comes to the front.
+  function jpStart(cmd,args){ var id=jpCmd(cmd,args); if(id!==null) J.starts[id]=cmd; return id; }
+
+  // A new socket hears none of the old one's replies. The library cache stays.
+  function jpReset(){
+    clearTimeout(J.pollT); clearTimeout(J.volT); clearTimeout(J.seekT);
+    clearTimeout(J.libT); clearTimeout(J.epsT); jpTicker(false);
+    J.pollT=J.pollId=null; J.status='checking'; J.smsg=''; J.busy=0; J.launchUntil=0;
+    J.hold={}; J.posHold=0; J.volId=J.volPend=J.seekId=J.seekPend=null;
+    J.starts={}; J.ops={}; J.mine={}; J.presents={};
+    J.acc=J.libId=J.epsId=null; J.libRetry=J.epsRetry=0; }
+  function jpCaps(){
+    $('jptab').classList.toggle('hidden',!caps.jp);
+    if(!caps.jp && curTab==='jp') showTab('media'); }
+  function jpVisible(){
+    if(!jpOn()){ jpStop(); return; }
+    jpTicker(true);
+    if(J.pollId===null && !J.pollT) jpPoll();
+    jpRender(); }
+  function jpStop(){
+    clearTimeout(J.pollT); J.pollT=J.pollId=null; jpTicker(false);
+    // A start still waiting to be seen done: no poll will say now, and
+    // JawnPlay runs a present after that command anyway.
+    if(jpAny(J.ops)){ J.ops={}; jpPresent(false); } }
+  function jpTicker(on){
+    if(on && !J.tickT) J.tickT=setInterval(jpDrawPos,250);
+    else if(!on && J.tickT){ clearInterval(J.tickT); J.tickT=null; } }
+  function jpPoll(){
+    clearTimeout(J.pollT); J.pollT=J.pollId=null;
+    if(!jpOn()) return;
+    J.pollId=jpSend('state');
+    J.pollT=setTimeout(function(){         // no answer: count it like "busy"
+      J.pollT=J.pollId=null; J.busy++; jpRender(); jpPoll(); },4500); }
+  function jpKick(){ if(J.pollId===null) jpPoll(); }
+
+  // ---- replies ----
+  function jpOnFrame(m){
+    var cmd=String(m.cmd||''), id=m.id, ok=m.ok===true, err=m.err||'', msg=m.msg||'';
+    if(cmd==='state'){
+      if(id==null || id!==J.pollId) return;          // not the current poll
+      clearTimeout(J.pollT); J.pollT=J.pollId=null;
+      if(ok) jpApply(m);
+      else if(JP_STATUSES.indexOf(err)>=0) jpStatus(err,msg);
+      else J.busy++;                                 // busy, expired, closing…
+      if(jpOn()) J.pollT=setTimeout(jpPoll,1000);
+      jpRender(); return;
+    }
+    if(cmd==='library'){ jpOnLibrary(m); return; }
+    if(cmd==='episodes'){ jpOnEpisodes(m); return; }
+    if(cmd==='present'){ jpOnPresent(m); return; }
+    // Before the state below: a waiting volume or seek goes out now, so its
+    // value stays held while that snapshot is applied.
+    if(id!=null && id===J.volId) jpVolDone();
+    if(id!=null && id===J.seekId) jpSeekDone();
+    var start=J.starts[id]; delete J.starts[id];
+    if(ok){
+      if(m.state) jpApply(m);
+      var op=(m.queued===true && typeof m.op==='number') ? m.op : null;
+      if(op!==null) J.mine[op]=1;
+      if(start){
+        if(J.view!=='now') jpView('now');
+        if(op===null) jpPresent(false);              // done already (Watch again)
+        else if(jpOn()){ J.ops[op]=1; jpKick(); }    // once a snapshot says it ran
+        else jpPresent(false);                       // no polls to wait for
+      }
+    } else {
+      jpDrop(cmd);
+      if(m.state) jpApply(m);
+      jpError(cmd,err,msg);
+    }
+    jpRender(); }
+  function jpApply(m){
+    var s=m.state; if(!s || typeof s!=='object') return;
+    var now=Date.now(), prev=J.s, local=jpPos(), h=J.hold;
+    J.status='ready'; J.smsg=''; J.launchUntil=0; J.busy=0;
+    // Optimistic values last until a snapshot agrees or 1.5 s pass. A volume
+    // or seek still on its way keeps its own (any snapshot predates it).
+    if(h.st && (s.st===h.st.v || now>h.st.until)) delete h.st;
+    if(h.muted && (s.muted===h.muted.v || now>h.muted.until)) delete h.muted;
+    if(h.vol && J.volId===null && !J.volPend && (s.vol===h.vol.v || now>h.vol.until)) delete h.vol;
+    if(prev && prev.ver!==s.ver) J.libNo=false;      // JawnPlay updated meanwhile
+    var moved=prev && (prev.title!==s.title || prev.ep!==s.ep);
+    if(J.posHold && (moved || (J.seekId===null && J.seekPend===null &&
+        (Math.abs((s.pos||0)-local)<=1500 || now>J.posHold)))) J.posHold=0;
+    J.s=s; J.at=now;
+    if(!J.posHold){ J.posBase=s.pos||0; J.posAt=now; }
+    J.upLeft=(s.upnext && s.upnext.left_ms) || 0;
+    var op=s.last_op, n=op && op.op;
+    if(typeof n==='number'){
+      jpPresentFor(n, op.ok===true);
+      if(J.mine[n] && op.ok!==true){
+        if(op.err==='dialog') jpDialogLine(op.msg||'');
+        else jpLine(jpErrText(op.cmd||'', op.err||'error', op.msg||'')); }
+      for(var k in J.mine){ if(+k<=n) delete J.mine[k]; }
+    }
+    jpLibCheck(); }
+  // Deferred op n ran (ok or not). JawnPlay runs them in order, so every one
+  // of ours up to it has too: one present for them all, unless n is ours and
+  // failed.
+  function jpPresentFor(n,ok){
+    var go=false;
+    for(var p in J.ops){ if(+p>n) continue; if(+p<n || ok) go=true; delete J.ops[p]; }
+    if(go) jpPresent(false); }
+  function jpPresent(again){
+    if(J.noPresent || J.status!=='ready' || !ready) return;
+    var id=jpSend('present',{fs:true}); if(id!==null) J.presents[id]={again:again}; }
+  function jpOnPresent(m){
+    var p=J.presents[m.id]; if(!p) return; delete J.presents[m.id];
+    if(m.state) jpApply(m);
+    if(m.ok===true){
+      var why=m.front_why;
+      if(m.front===false && why!=='gone' && why!=='error' && Date.now()-J.frontAt>60000){
+        J.frontAt=Date.now();
+        jpLine(why==='locked' ? 'The PC is locked. Unlock it to see JawnPlay.'
+          : 'Couldn’t bring JawnPlay to the front. Click it on the PC’s taskbar.'); }
+    } else if(m.err==='unknown_cmd'){ J.noPresent=true; J.ops={}; }   // for the page's life
+    else if((m.err==='expired' || m.err==='busy') && !p.again) jpPresent(true);  // never ran
+    else if(JP_STATUSES.indexOf(m.err)>=0) jpStatus(m.err,m.msg||'');
+    jpRender(); }
+  function jpStatus(code,msg){
+    if(code==='not_running' && Date.now()<J.launchUntil) return;   // not up yet
+    J.launchUntil=0; J.status=code; J.smsg=msg; J.busy=0;
+    J.ops={}; J.mine={};         // a JawnPlay that comes back numbers ops afresh
+  }
+  function jpDrop(cmd){          // a refused command's optimistic value goes
+    if(cmd==='play' || cmd==='pause') delete J.hold.st;
+    else if(cmd==='mute') delete J.hold.muted;
+    else if(cmd.indexOf('vol_')===0){ if(J.volId===null && !J.volPend) delete J.hold.vol; }
+    else if(cmd.indexOf('seek_')===0 && J.seekId===null && J.seekPend===null) J.posHold=0; }
+  function jpError(cmd,err,msg){
+    if(JP_STATUSES.indexOf(err)>=0){ if(cmd==='launch') J.launchUntil=0; jpStatus(err,msg); return; }
+    if(cmd==='launch' && J.launchUntil){ J.launchUntil=0; J.status='not_running'; J.smsg=''; }
+    if(err==='superseded') return;
+    if(err==='busy' || err==='expired' || err==='closing' || err==='auth'){
+      // A newer volume or seek is already on its way: no need to retry.
+      if(cmd.indexOf('vol_')===0 && (J.volId!==null || J.volPend)) return;
+      if(cmd==='seek_to' && (J.seekId!==null || J.seekPend!==null)) return;
+      jpLine(JP_BUSY); return; }
+    if(err==='dialog'){ jpDialogLine(msg); return; }
+    if(err==='not_found'){ jpLine(JP_GONE); jpLibFetch(true);
+      if(J.view==='eps' && J.epsK) jpEpsFetch(J.epsK,false); return; }
+    jpLine(jpErrText(cmd,err,msg)); }
+
+  // ---- now playing ----
+  function jpSt(){ return J.hold.st ? J.hold.st.v : (J.s ? J.s.st : 'idle'); }
+  function jpVolV(){ return J.hold.vol ? J.hold.vol.v : (J.s && J.s.vol) || 0; }
+  function jpMutedV(){ return J.hold.muted ? J.hold.muted.v : !!(J.s && J.s.muted); }
+  function jpHold(k,v){ J.hold[k]={v:v,until:Date.now()+1500}; }
+  // Media time since `from`, while it plays; it stops moving 6 s after the
+  // last snapshot if JawnPlay goes quiet.
+  function jpRun(from){ var s=J.s;
+    if(!s || jpSt()!=='playing' || s.buffering) return 0;
+    return Math.max(0, Math.min(Date.now(), J.at+6000)-from) * (s.rate>0 ? s.rate : 1); }
+  function jpPos(){ var s=J.s; if(!s) return 0;
+    var p=J.posBase+jpRun(J.posAt); return s.dur>0 ? Math.min(p,s.dur) : p; }
+  function jpPlayPause(){
+    var st=jpSt(), now=Date.now();
+    J.posBase=jpPos(); J.posAt=now;              // freeze or restart from here
+    if(st==='playing'){ if(jpCmd('pause')!==null) jpHold('st','paused'); }
+    else if(st==='ended'){                       // Watch again: a start
+      if(jpStart('play')!==null){ jpHold('st','playing'); J.posBase=0; J.posHold=now+1500; } }
+    else if(jpCmd('play')!==null) jpHold('st','playing');
+    jpRender(); }
+  function jpSeekBy(d){ var s=J.s; if(!s || jpCmd('seek_by',{ms:d})===null) return;
+    var p=Math.max(0,jpPos()+d); if(s.dur>0) p=Math.min(p,s.dur);
+    J.posBase=p; J.posAt=Date.now(); J.posHold=J.posAt+1500; jpDrawPos(); }
+  // Latest value wins: one seek_to and one vol_set out at a time.
+  function jpSeekTo(ms){ if(J.status!=='ready') return;
+    J.posBase=ms; J.posAt=Date.now(); J.posHold=J.posAt+1500;
+    if(J.seekId!==null) J.seekPend=ms; else jpSeekGo(ms);
+    jpDrawPos(); }
+  function jpSeekGo(ms){ clearTimeout(J.seekT); J.seekId=jpSend('seek_to',{ms:ms});
+    if(J.seekId!==null) J.seekT=setTimeout(jpSeekDone,4500); }
+  function jpSeekDone(){ clearTimeout(J.seekT); J.seekId=null;
+    if(J.seekPend!==null){ var ms=J.seekPend; J.seekPend=null; jpSeekGo(ms); } }
+  function jpVolSet(v,quiet){ if(J.status!=='ready') return; jpHold('vol',v);
+    if(J.volId!==null) J.volPend={v:v,q:quiet}; else jpVolGo(v,quiet);
+    jpDrawVol(); }
+  function jpVolGo(v,q){ clearTimeout(J.volT); J.volId=jpSend('vol_set',{v:v,quiet:q});
+    if(J.volId!==null) J.volT=setTimeout(jpVolDone,4500); }
+  function jpVolDone(){ clearTimeout(J.volT); J.volId=null;
+    var p=J.volPend; if(p){ J.volPend=null; jpVolGo(p.v,p.q); } }
+  function jpMute(){ var on=!jpMutedV(); if(jpCmd('mute',{on:on})!==null) jpHold('muted',on); jpDrawVol(); }
+
+  function jpRender(){
+    if(curTab!=='jp') return;                    // drawn when the tab shows
+    var s=J.s, up=J.status==='ready' && !!s, bar='';
+    if(up && s.modal) bar=jpDialog(s.modal);
+    else if(up && J.busy>=3) bar='The PC is busy. Waiting for JawnPlay…';
+    $('jpbar').textContent=bar;
+    jpShow('jpnav',up); jpShow('jpcard',!up);
+    jpShow('jpnow',up && J.view==='now'); jpShow('jplib',up && J.view==='lib');
+    jpShow('jpeps',up && J.view==='eps');
+    jpShow('jplibtools',up && J.view==='lib' && jpLibOk()); jpShow('jpepnav',up && J.view==='eps');
+    if(!up){ jpCard(); return; }
+    $('jpnavnow').classList.toggle('on',J.view==='now');
+    $('jpnavlib').classList.toggle('on',J.view!=='now');
+    if(J.view==='now') jpDrawNow();
+    else if(J.view==='lib') jpLibChrome();
+    else jpEpsChrome(); }
+  function jpCard(){
+    var c=JP_CARD[J.status]||JP_CARD.checking, p=c[1];
+    if(J.status==='starting' && J.smsg==='waiting_qbit') p='Waiting for qBittorrent…';
+    $('jpch').textContent=c[0]; $('jpcp').textContent=p; jpShow('jpcp',!!p);
+    jpShow('jpspin',J.status==='checking' || J.status==='starting');
+    jpShow('jpget',J.status==='not_installed'); jpShow('jpopen',J.status==='not_running'); }
+  function jpDrawNow(){
+    var s=J.s, st=jpSt(), idle=st==='idle';
+    jpShow('jpprep',!!s.preparing); jpShow('jpidle',idle); jpShow('jpplayer',!idle);
+    if(idle){
+      $('jpidlep').textContent=s.cont ? 'Pick up where you left off:'
+        : 'Start something in JawnPlay on the PC'+(jpLibOk() ? ', or pick it from the Library.' : '.');
+      $('jpcont').textContent='▶ '+(s.cont||''); jpShow('jpcont',!!s.cont);
+      return; }
+    var word=st==='ended' ? 'ENDED' : s.buffering ? 'BUFFERING' : (JP_WORDS[st]||String(st).toUpperCase());
+    $('jpword').textContent=word+(s.streaming ? ' · STREAMING' : '');
+    $('jptitle').textContent=s.title||'Untitled';
+    $('jpep').textContent=s.ep||'';
+    // A stream is being prepared while the finished episode is still loaded:
+    // replaying or seeking that one would play it unseen under "Preparing".
+    var out=!!s.preparing && st==='ended';
+    $('jpprev').disabled=!s.prev; $('jpnext').disabled=!s.next;
+    $('jpback').disabled=$('jpfwd').disabled=$('jppp').disabled=out;
+    $('jppp').textContent=st==='playing' ? 'Pause' : st==='ended' ? 'Watch again' : 'Play';
+    $('jpseek').disabled=out || !(s.dur>0);
+    jpShow('jpintro',!!s.intro); jpShow('jpup',!!s.upnext);
+    if(s.upnext) $('jpupl').textContent=s.upnext.label||'Next episode';
+    $('jpfs').textContent=s.fs ? 'Exit fullscreen' : 'Fullscreen';
+    jpDrawPos(); jpDrawVol(); }
+  function jpDrawPos(){
+    var s=J.s; if(!s || curTab!=='jp' || J.view!=='now' || J.status!=='ready') return;
+    var seek=$('jpseek'), dur=s.dur>0 ? s.dur : 0, p=jpPos();
+    seek.max=dur||1;
+    if(!J.dragging) seek.value=Math.min(p,dur);
+    $('jppos').textContent=jpFmt(J.dragging ? +seek.value : p);
+    $('jpdur').textContent=dur ? jpFmt(dur) : '–:––';
+    if(s.upnext) $('jpupt').textContent='Plays in '+
+      Math.ceil(Math.max(0,J.upLeft-jpRun(J.at))/1000)+' s'; }
+  function jpDrawVol(){
+    if(!J.s) return; var v=jpVolV(), muted=jpMutedV();
+    if(!J.volDrag) $('jpvol').value=v;
+    $('jpvoll').textContent=muted && !J.volDrag ? 'Muted' : v+'%';
+    $('jpmute').textContent=muted ? 'Unmute' : 'Mute'; }
+
+  // ---- library ----
+  function jpLibOk(){ return !J.libNo && !!J.s && typeof J.s.lib_rev==='string'; }
+  // Download state, then ✓, then progress (protocol §7.9).
+  function jpMark(it){
+    if(it.st && it.st!=='ready'){ var d=(it.dl|0)+'%';
+      switch(it.st){
+        case 'downloading': return ['↓ '+d,'b'];
+        case 'stalled': return ['Stalled '+d,'a'];
+        case 'checking': return ['Checking '+d,'b'];
+        case 'queued': return ['Queued',''];
+        case 'paused': return ['Paused '+d,''];
+        case 'error': return ['Error','r'];
+        default: return [d,'']; } }
+    if(it.eps>0 && it.watched>=it.eps) return ['✓','ok'];
+    if(it.prog) return [it.kind==='show' ? (it.watched|0)+'/'+it.eps : '•','b'];
+    return ['','']; }
+  function jpLibFetch(force){            // force: from scratch, now
+    if(!jpLibOk() || !ready || (J.libId!==null && !force)) return;
+    J.acc=null; J.libAt=Date.now();
+    J.libId=jpSend('library',{since:!force && J.lib ? J.lib.rev : undefined},true);
+    jpLibWait(); }
+  function jpLibWait(){ clearTimeout(J.libT);
+    if(J.libId!==null) J.libT=setTimeout(function(){ J.libId=null; jpLibBusy(); },20000); }
+  function jpLibCheck(){                 // on every snapshot
+    if(!jpOn() || !jpLibOk()) return;
+    var rev=J.s.lib_rev, now=Date.now();
+    if(J.view==='lib' && J.libId===null && (!J.lib || J.lib.rev!==rev) && now-J.libAt>=5000)
+      jpLibFetch(false);
+    if(J.view==='eps' && J.epsK && J.epsId===null && J.epsSeen!==rev && now-J.epsAt>=2000)
+      jpEpsFetch(J.epsK,true); }
+  function jpOnLibrary(m){
+    if(m.id==null || m.id!==J.libId) return;
+    clearTimeout(J.libT); J.libId=null;
+    var err=m.err||'';
+    if(m.ok===true){
+      J.libRetry=0; J.libBusy=false;
+      if(m.same===true){
+        if(J.lib) jpRender(); else jpLibFetch(true);
+        return; }
+      var items=Array.isArray(m.items) ? m.items : [], off=m.offset|0;
+      if(off===0) J.acc={rev:m.rev,sort:m.sort||'',items:items};
+      else if(!J.acc || J.acc.rev!==m.rev || J.acc.items.length!==off){ jpLibRestart(); return; }
+      else J.acc.items=J.acc.items.concat(items);
+      if(typeof m.next_offset==='number' && m.next_offset>off){   // the next page of this rev
+        J.libId=jpSend('library',{offset:m.next_offset,rev:J.acc.rev},true);
+        jpLibWait(); return; }
+      var L=J.acc; J.acc=null; J.restarts=0;  // whole: only now does it replace the list
+      L.items=L.items.filter(function(it){ return it && typeof it.k==='string'; });
+      J.lib=L; J.libIdx={};
+      L.items.forEach(function(it){ J.libIdx[it.k]=it; });
+      jpDrawList(); jpRender();
+      return; }
+    if(err==='not_found'){ jpLibRestart(); return; }  // that rev is gone: from the top
+    if(err==='unknown_cmd'){ J.libNo=true; jpRender(); return; }
+    if(err==='busy' || err==='expired'){ jpLibBusy(); return; }
+    if(JP_STATUSES.indexOf(err)>=0){ jpStatus(err,m.msg||''); jpRender(); return; }
+    jpLine(jpErrText('library',err,m.msg||'')); }
+  function jpLibRestart(){ J.acc=null;
+    if(++J.restarts>3){ J.restarts=0; jpLibBusy(); return; }
+    jpLibFetch(true); }
+  // Busy: keep showing what we have, try once more in 2 s, then say so.
+  function jpLibBusy(){
+    if(!J.libRetry){ J.libRetry=1;
+      setTimeout(function(){ if(J.libId===null) jpLibFetch(!J.lib); },2000); }
+    else { J.libRetry=0; J.libBusy=true; jpRender(); } }
+  // Switch views; the list keeps its scroll position, the others open at the top.
+  function jpView(v){
+    var p=$('jppanel'); if(J.view==='lib') J.libTop=p.scrollTop;
+    jpDisarm(); J.view=v; jpRender(); p.scrollTop=v==='lib' ? J.libTop : 0; jpHistSync(); }
+  // Back goes up a view. Library and Episodes each sit one history entry
+  // deeper than Now playing, so the phone's Back steps up instead of leaving
+  // the page (which reloads it and reconnects). Entries are pushed only from
+  // taps (Chrome's Back skips entries a page pushes on its own) and only while
+  // this tab shows: going up, or to another tab, steps back over them.
+  var JP_DEPTH={now:0,lib:1,eps:2};
+  function jpHistSync(){
+    var want=curTab==='jp' ? JP_DEPTH[J.view]|0 : 0, h=J.hist;
+    if(want===h) return;
+    try{
+      if(want>h){ for(var d=h+1; d<=want; d++) history.pushState({jp:d},''); }
+      else history.go(want-h);
+    }catch(e){ return; }
+    J.hist=want; }
+  window.addEventListener('popstate',function(e){
+    var d=(e.state && e.state.jp)|0;
+    if(d===J.hist) return;                  // our own step back arriving
+    J.hist=d;
+    if(curTab==='jp'){
+      var v=d>=2 && J.epsK ? 'eps' : d>=1 ? 'lib' : 'now';
+      if(v!==J.view){ if(v==='lib') jpOpenLib(); else jpView(v); return; } }
+    jpHistSync(); });                       // a stray Forward: back where we are
+  function jpOpenLib(){
+    jpView('lib');
+    if(jpLibOk() && J.libId===null && (!J.lib || J.lib.rev!==J.s.lib_rev)) jpLibFetch(false); }
+  function jpLibChrome(){
+    var ok=jpLibOk(), L=J.lib, msg='';
+    if(!ok) msg=JP_NOLIB;                 // no lib_rev: a JawnPlay from before P2
+    else if(!L && !J.libBusy) msg='Loading the library…';
+    $('jplibmsg').textContent=msg; jpShow('jplibmsg',!!msg);
+    jpShow('jplibbar',ok && J.libBusy); jpShow('jplist',ok && !!L);
+    $('jpsort').textContent=ok && L && L.sort ? 'Sorted like the PC: '+L.sort : ''; }
+  // A refetch mid-tap would swap the row out from under the finger and lose
+  // the tap: while one is down on a list, its redraw waits for the lift.
+  var jpHeld=0, jpDirty={};             // jpHeld: when the finger went down
+  function jpLater(fn){                  // (a lift we never heard of lapses)
+    if(jpHeld && Date.now()-jpHeld<5000){ jpDirty[fn.name]=fn; return true; }
+    return false; }
+  function jpLift(){ if(!jpHeld) return; jpHeld=0;
+    var d=jpDirty; jpDirty={}; for(var k in d) d[k](); }
+  function jpDrawList(){
+    if(jpLater(jpDrawList)) return;
+    var box=$('jplist'), L=J.lib; box.textContent='';
+    if(!L) return;
+    var raw=$('jpq').value.trim(), q=raw.toLowerCase(), n=0, f=document.createDocumentFragment();
+    L.items.forEach(function(it){
+      if(q && String(it.title||'').toLowerCase().indexOf(q)<0) return;
+      n++;
+      var r=jpEl('div','jprow'); r.dataset.act='open'; r.dataset.id=it.k;
+      r.setAttribute('role','button'); r.tabIndex=0;
+      var main=jpEl('div','jpmain');
+      main.appendChild(jpEl('div','jpt',(it.now ? '▶ ' : '')+(it.title||'Untitled')));
+      if(it.sub) main.appendChild(jpEl('div','jps',it.sub));
+      r.appendChild(main);
+      var mk=jpMark(it); if(mk[0]) r.appendChild(jpEl('div','jpm '+mk[1],mk[0]));
+      if(it.over){ var b=jpOverLink('over',it.k); b.title=it.over; r.appendChild(b); }
+      f.appendChild(r); });
+    if(!n) f.appendChild(jpEl('div','hint',L.items.length ? 'No matches for "'+raw+'".'
+                                                          : 'Nothing in JawnPlay’s library yet.'));
+    box.appendChild(f); }
+  // Start over drops the PC's resume point for good, and a row's link sits
+  // beside the row's own tap, which resumes: a first tap only arms it ("Tap
+  // again"), a second within 4 s sends it. Kept in J, so a redraw keeps it.
+  function jpArmed(act,id){ var a=J.arm; return !!a && a.act===act && a.id===id; }
+  function jpOverLink(act,id){
+    var on=jpArmed(act,id), b=jpEl('button','jplink'+(on ? ' arm' : ''),on ? 'Tap again' : 'Start over');
+    b.dataset.act=act; b.dataset.id=id; return b; }
+  function jpArm(act,id,b){
+    jpDisarm(); J.arm={act:act,id:id}; J.armT=setTimeout(jpDisarm,4000);
+    b.textContent='Tap again'; b.classList.add('arm');
+    jpLine('Tap again to start over from 0:00.'); }
+  function jpDisarm(){
+    clearTimeout(J.armT); J.armT=null; if(!J.arm) return; J.arm=null;
+    Array.prototype.forEach.call(document.querySelectorAll('.jplink.arm'),function(b){
+      b.classList.remove('arm'); b.textContent='Start over'; }); }
+
+  // ---- a show's episodes ----
+  function jpOpenEps(k){            // shown first, so its row can scroll into view
+    J.epsK=k; J.epsScroll=true; J.epsBusy=false; J.epsRetry=0;
+    jpView('eps'); jpDrawEps(); jpEpsFetch(k,false); }
+  function jpEpsFetch(k,since){
+    if(!jpLibOk() || !ready) return;
+    var c=J.eps[k]; clearTimeout(J.epsT);
+    J.epsAt=Date.now(); J.epsSeen=J.s.lib_rev; J.epsReqK=k;
+    J.epsId=jpSend('episodes',{k:k,since:since && c ? c.rev : undefined},true);
+    if(J.epsId!==null) J.epsT=setTimeout(function(){ J.epsId=null; jpEpsBusy(); },20000); }
+  function jpOnEpisodes(m){
+    if(m.id==null || m.id!==J.epsId) return;
+    clearTimeout(J.epsT); J.epsId=null;
+    var k=J.epsReqK, here=J.view==='eps' && J.epsK===k, err=m.err||'';
+    if(m.ok===true){
+      J.epsRetry=0; J.epsBusy=false;
+      if(m.same===true && !J.eps[k]){ jpEpsFetch(k,false); return; }
+      if(m.same!==true){
+        J.eps[k]=m; var i=J.epsLru.indexOf(k); if(i>=0) J.epsLru.splice(i,1);
+        J.epsLru.push(k); while(J.epsLru.length>20) delete J.eps[J.epsLru.shift()]; }
+      if(here){ jpDrawEps(); jpRender(); }
+      return; }
+    if(err==='not_found'){ delete J.eps[k]; jpLibFetch(true);
+      if(here){ jpLine(JP_GONE); jpOpenLib(); } return; }
+    if(err==='unknown_cmd'){ J.libNo=true; jpRender(); return; }
+    if(err==='busy' || err==='expired'){ jpEpsBusy(); return; }
+    if(JP_STATUSES.indexOf(err)>=0){ jpStatus(err,m.msg||''); jpRender(); return; }
+    if(here) jpLine(jpErrText('episodes',err,m.msg||'')); }
+  function jpEpsBusy(){
+    if(!J.epsRetry){ J.epsRetry=1;
+      setTimeout(function(){ if(J.epsId===null && J.view==='eps' && J.epsK) jpEpsFetch(J.epsK,true); },2000); }
+    else { J.epsRetry=0; J.epsBusy=true; jpRender(); } }
+  function jpEpsChrome(){
+    var r=J.eps[J.epsK];
+    jpShow('jpepbar',J.epsBusy); jpShow('jpeplist',!!r || !J.epsBusy);
+    if(!r) jpDrawEps(); }
+  function jpEpRight(e){
+    if(!e.ready) return e.dl===100 ? ['Missing from disk','r'] : ['Downloading '+(e.dl|0)+'%','b'];
+    if(e.watched) return ['✓ Watched','ok'];
+    if(e.resume>0) return ['Resume '+jpFmt(e.resume),'b'];
+    return ['','']; }
+  function jpDrawEps(){
+    if(jpLater(jpDrawEps)) return;
+    var k=J.epsK, r=J.eps[k], it=J.libIdx[k]||{}, box=$('jpeplist'), pl=r && r.play;
+    var sub=(r ? r.sub : it.sub)||'';
+    $('jpept').textContent=(r ? r.title : it.title)||'';
+    $('jpeps2').textContent=sub;
+    $('jpepplay').textContent=pl ? '▶ '+pl.text : ''; jpShow('jpepplay',!!pl);
+    $('jpepover').textContent=pl && pl.over || ''; jpShow('jpepover',!!(pl && pl.over));
+    box.textContent='';
+    if(!r){ if(!J.epsBusy) box.appendChild(jpEl('div','hint','Loading episodes…')); return; }
+    var f=document.createDocumentFragment(), hl=null;
+    (r.seasons||[]).forEach(function(se){
+      var mk=se.st && se.st!=='ready' ? jpMark({st:se.st,dl:se.dl})[0] : '',
+          head=[se.label||'',mk].filter(Boolean).join(' · ');
+      if(head) f.appendChild(jpEl('div','jpsec',head));
+      (se.eps||[]).forEach(function(e){
+        if(!e || typeof e.k!=='string') return;
+        var row=jpEl('div','jprow'+(!e.ready && !e.stream ? ' dim' : ''));
+        row.dataset.act='ep'; row.dataset.id=e.k; row.setAttribute('role','button'); row.tabIndex=0;
+        var main=jpEl('div','jpmain'), hint=[];
+        main.appendChild(jpEl('div','jpt',e.label||e.ref||''));
+        if(e.now) hint.push('▶ Playing');
+        if(!e.ready && e.stream) hint.push('Can stream');
+        if(hint.length) main.appendChild(jpEl('div','jps',hint.join(' · ')));
+        row.appendChild(main);
+        var rt=jpEpRight(e); if(rt[0]) row.appendChild(jpEl('div','jpm '+rt[1],rt[0]));
+        if(e.resume>0 && !e.watched) row.appendChild(jpOverLink('epover',e.k));
+        if(pl && pl.k===e.k){ row.classList.add('hl'); hl=row; }
+        f.appendChild(row); }); });
+    box.appendChild(f);
+    if(J.epsScroll){ J.epsScroll=false; if(hl) jpReveal(hl); } }
+  // Centred under the sticky bar, unless it already shows whole: then the
+  // header's play buttons stay in sight too.
+  function jpReveal(el){
+    var r=el.getBoundingClientRect();
+    if(r.top<$('jpnav').getBoundingClientRect().bottom || r.bottom>$('jppanel').getBoundingClientRect().bottom)
+      el.scrollIntoView({block:'center'}); }
+
+  // ---- wiring ----
+  function jpListClick(e){
+    var a=e.target.closest('[data-act]'); if(!a || !this.contains(a)) return;
+    var id=a.dataset.id, act=a.dataset.act, it=J.libIdx[id];
+    if((act==='over' || act==='epover') && !jpArmed(act,id)){ jpArm(act,id,a); return; }
+    jpDisarm();
+    if(act==='open' && it && it.kind==='show'){ jpOpenEps(id); return; }
+    var cmd={open:'play_item',over:'start_over',ep:'play_ep',epover:'start_over'}[act];
+    if(!cmd || jpStart(cmd,{k:id})===null) return;
+    var row=a.closest('.jprow'); if(row){ row.classList.add('sent');
+      setTimeout(function(){ row.classList.remove('sent'); },600); } }
+  function jpListKey(e){
+    if((e.key==='Enter' || e.key===' ') && e.target.getAttribute('role')==='button'){
+      e.preventDefault(); e.target.click(); } }
+  ['jplist','jpeplist'].forEach(function(id){
+    $(id).addEventListener('click',jpListClick); $(id).addEventListener('keydown',jpListKey);
+    $(id).addEventListener('pointerdown',function(){ jpHeld=Date.now(); }); });
+  // After the click (it fires on pointerup), so the tap still hits its row.
+  ['pointerup','pointercancel'].forEach(function(t){
+    document.addEventListener(t,function(){ if(jpHeld) setTimeout(jpLift,0); }); });
+  $('jpq').addEventListener('input',jpDrawList);
+  $('jpref').onclick=function(){ J.libBusy=false; J.libRetry=0; J.restarts=0;
+    jpLibFetch(true); jpRender(); };
+  $('jpnavnow').onclick=function(){ jpView('now'); };
+  $('jpnavlib').onclick=jpOpenLib;
+  $('jpepback').onclick=jpOpenLib;
+  $('jpepretry').onclick=function(){ J.epsBusy=false; J.epsRetry=0;
+    if(J.epsK) jpEpsFetch(J.epsK,true); jpRender(); };
+  $('jpepplay').onclick=function(){ if(J.epsK) jpStart('play_item',{k:J.epsK}); };
+  $('jpepover').onclick=function(){ if(J.epsK) jpStart('start_over',{k:J.epsK}); };
+  $('jpopen').onclick=function(){
+    if(jpSend('launch')===null) return;
+    J.status='starting'; J.smsg='launching'; J.launchUntil=Date.now()+10000; jpRender(); };
+  $('jpget').onclick=function(){       // the Apps tab's own launch, of the download page
+    if(!ready){ jpLine('Not connected to the PC.'); return; }
+    var id=++launchSeq; launching[id]={b:this,w:false};
+    send({t:'launch',target:JP_GET,id:id});
+    jpLine('Opening the JawnPlay download page on the PC…'); };
+  $('jpprev').onclick=function(){ jpStart('prev'); };
+  $('jpnext').onclick=function(){ jpStart('next'); };
+  $('jpback').onclick=function(){ jpSeekBy(-10000); };
+  $('jpfwd').onclick=function(){ jpSeekBy(10000); };
+  $('jppp').onclick=jpPlayPause;
+  $('jpintro').onclick=function(){ jpCmd('skip_intro'); };
+  $('jpupgo').onclick=function(){ jpStart('upnext_play'); };
+  $('jpupx').onclick=function(){ jpCmd('upnext_cancel'); };
+  $('jpprepx').onclick=function(){ jpCmd('cancel_stream'); };
+  $('jpcont').onclick=function(){ jpStart('play_continue'); };
+  $('jpsubs').onclick=function(){ jpCmd('cycle_sub'); };
+  $('jpaud').onclick=function(){ jpCmd('cycle_audio'); };
+  $('jpfs').onclick=function(){ jpCmd('fullscreen',{on:!(J.s && J.s.fs)}); };
+  $('jpmute').onclick=jpMute;
+  // Seek only on release; the bar holds still under a finger.
+  var jpSeekEl=$('jpseek'), jpVolEl=$('jpvol');
+  jpSeekEl.addEventListener('pointerdown',function(){ J.dragging=true; });
+  jpSeekEl.addEventListener('input',function(){ J.dragging=true;
+    $('jppos').textContent=jpFmt(+jpSeekEl.value); });
+  jpSeekEl.addEventListener('change',function(){ J.dragging=false; jpSeekTo(+jpSeekEl.value); });
+  ['pointerup','pointercancel'].forEach(function(t){   // a tap that moved nothing
+    jpSeekEl.addEventListener(t,function(){ setTimeout(function(){ J.dragging=false; },400); }); });
+  // Volume: quiet while dragging (no toast per step), then once out loud.
+  jpVolEl.addEventListener('input',function(){ J.volDrag=true; jpVolSet(+jpVolEl.value,true); });
+  jpVolEl.addEventListener('change',function(){ J.volDrag=false; jpVolSet(+jpVolEl.value,false); });
+  document.addEventListener('visibilitychange',jpVisible);
+
   // ---- scan-to-connect: the PIN may arrive in the URL fragment (#1234) ----
   // Fragments are never sent to the server; strip it from history immediately
   // so the PIN doesn't linger in the address bar / browser history.
@@ -1046,6 +1808,9 @@ PAGE = r"""<!doctype html>
     try { savedPin = localStorage.getItem('jr_pin') || ''; } catch (e) {}
     if (savedPin) { document.getElementById('pin').value = savedPin; pin = savedPin; connect(); }
   }
+  // Reloaded on a Library/Episodes entry: the page opens on Touch, so this
+  // entry is its top level now (the ones behind it belong to the old page).
+  if (history.state && history.state.jp) { try { history.replaceState(null, ''); } catch (e) {} }
 })();
 </script>
 </body>

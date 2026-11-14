@@ -13,6 +13,11 @@ here. The wire contract is JAWNPLAY_PROTOCOL.md at the repo root.
 Requests never run on a connection's read loop: each connection gets a JpWorker
 whose own threads talk to JawnPlay, so a busy JawnPlay can't stall the mouse.
 
+One command gets a follow-up here: `present` (P1.5, "Show it on the TV").
+JawnPlay un-minimizes its window and replies with its hwnd, and this server
+brings that window to the front (winfocus), which JawnPlay can't reliably do
+from the background.
+
 Zero external dependencies (stdlib + ctypes). Every function that looks at the
 PC (OS_HOOKS) is a module-level name the tests patch.
 """
@@ -26,6 +31,8 @@ import subprocess
 import threading
 import time
 from ctypes import wintypes
+
+import winfocus
 
 try:
     import winreg
@@ -86,6 +93,18 @@ PRE_API_GRACE = 30
 # returns only once someone answers it. Past this the reply is ok (it's on its
 # way), so the phone's lane goes on answering polls meanwhile.
 LAUNCH_WAIT = 1.0
+
+# `present`: how long the lane waits for JawnPlay's window to come forward
+# (typically 5-15 ms; a refusal runs the whole ladder, ~0.5 s). Past this the
+# reply goes out without "front".
+PRESENT = "present"
+FRONT_WAIT = 1.0
+# With "front": false, "front_why" says why, so the phone can say what helps:
+# refused (Windows said no and flashed JawnPlay's taskbar button: click it),
+# locked (the lock screen or a UAC prompt is up: nothing to click until it's
+# gone), gone (no JawnPlay window to show: closing, or not its own), error.
+FRONT_WHY = {"failed": "refused", "late": "refused", "locked": "locked",
+             "gone": "gone", "hidden": "gone", "not_owner": "gone"}
 
 STATUS_TEXT = {
     "unavailable": "Phone control isn't working in JawnPlay. Restart JawnPlay on the PC.",
@@ -638,10 +657,37 @@ def _start(exe):
     return result[0]
 
 
-def call(frame, bulk=False):
+def _present(sc, reply, log=None):
+    """`present` went through: bring the window JawnPlay names to the front
+    from here (see winfocus) and add "front": true/false to the phone's reply,
+    with "front_why" (FRONT_WHY) when false. Only a window of the sidecar's own
+    JawnPlay process, whatever the reply's own "pid" says: never another
+    program's. No "front" at all when that didn't settle within FRONT_WAIT, or
+    while another one is still running. A refusal (`dialog`, `bad_args`, ...),
+    a JawnPlay too old to know `present` (`unknown_cmd`) and a reply without
+    an hwnd pass through untouched."""
+    if reply.get("ok") is not True:
+        return reply
+    hwnd = reply.get("hwnd")
+    if not winfocus.valid_hwnd(hwnd):
+        return reply
+    res = winfocus.bring_to_front_async(hwnd, pid=sc.get("pid"), timeout=FRONT_WAIT)
+    if log:
+        tried = " ".join(res.steps)
+        log(f"    jp present: {'in front' if res.ok else 'not in front'}"
+            f" ({res.how}, {res.ms:.0f} ms{'; ' + tried if tried else ''})")
+    if res.how in winfocus.UNKNOWN:
+        return reply
+    if res.ok:
+        return {**reply, "front": True}
+    return {**reply, "front": False, "front_why": FRONT_WHY.get(res.how, "error")}
+
+
+def call(frame, bulk=False, log=None):
     """Run one phone jp frame: answer `status` / `launch` here, forward anything
-    else to JawnPlay. Returns the reply without routing keys; never raises
-    for a JawnPlay or network problem."""
+    else to JawnPlay (`present` with a follow-up here, see _present). Returns
+    the reply without routing keys; never raises for a JawnPlay or network
+    problem."""
     cmd = frame.get("cmd")
     if not isinstance(cmd, str) or not cmd:
         return {"ok": False, "err": "bad_args", "msg": "Missing cmd"}
@@ -663,7 +709,7 @@ def call(frame, bulk=False):
             code, msg = status()
             return reply if code == "ready" else {"ok": False, "err": code, "msg": msg}
         if not (reply.get("ok") is False and reply.get("err") == "auth"):
-            return reply
+            return _present(sc, reply, log) if cmd == PRESENT else reply
         sc, code, msg = current()       # relaunched since we read it: new token
     return {"ok": False, "err": "not_running", "msg": STATUS_TEXT["not_running"]}
 
@@ -770,7 +816,10 @@ class JpWorker:
                          "msg": "Request waited too long"}
             else:
                 try:
-                    reply = (self._call or call)(frame, bulk=lane.bulk)
+                    if self._call is not None:
+                        reply = self._call(frame, bulk=lane.bulk)
+                    else:
+                        reply = call(frame, bulk=lane.bulk, log=self._log)
                 except Exception as e:  # never let one frame kill the lane
                     self._log(f"    jp error on {frame.get('cmd')!r}: {e!r}")
                     reply = {"ok": False, "err": "error",

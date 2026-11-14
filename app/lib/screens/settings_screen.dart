@@ -63,6 +63,16 @@ class SettingsScreen extends StatelessWidget {
               value: s.keepScreenOn,
               onChanged: s.setKeepScreenOn,
             ),
+            SwitchListTile(
+              title: const Text(
+                  'Bring JawnPlay to the front when playing from the phone'),
+              subtitle: const Text(
+                  'So it shows on the PC\'s screen or TV, full screen for '
+                  'something new. Show on TV on the JawnPlay screen works '
+                  'either way.'),
+              value: s.jawnPlayToFront,
+              onChanged: s.setJawnPlayToFront,
+            ),
             ListTile(
               title: const Text('Device name'),
               subtitle: Text(s.deviceName),

@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../app_scope.dart';
 import '../models/host.dart';
 import '../services/file_transfer.dart';
+import '../services/jawnplay.dart';
 import '../services/remote_client.dart';
 import '../services/hardware_volume.dart';
 import '../services/wol.dart';
@@ -13,6 +16,7 @@ import 'clipboard_screen.dart';
 import 'files_screen.dart';
 import 'gamepad_screen.dart';
 import 'jawnplay_screen.dart';
+import 'jawnplay_widgets.dart';
 import 'macros_screen.dart';
 import 'presentation_screen.dart';
 import 'settings_screen.dart';
@@ -37,11 +41,24 @@ class _RemoteScreenState extends State<RemoteScreen> {
   int _seenReceived = 0;
   final HardwareVolume _hwVolume = HardwareVolume();
 
+  // JawnPlay, for this link: the JawnPlay screens and the Media panel share
+  // it (one poll, one library cache).
+  JawnPlayController? _jp;
+  StreamSubscription<String>? _panelNotices;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final scope = AppScope.of(context);
     _client = scope.client;
+    if (!identical(_jp?.client, scope.client)) {
+      _panelNotices?.cancel();
+      _jp?.dispose();
+      final settings = scope.settings;
+      _jp = JawnPlayController(scope.client,
+          autoPresent: () => settings.jawnPlayToFront);
+      _panelNotices = _jp!.panelNotices.listen(_onPanelNotice);
+    }
     if (!identical(_ft, scope.fileTransfer)) {
       _ft?.removeListener(_onFiles);
       _ft = scope.fileTransfer..addListener(_onFiles);
@@ -95,8 +112,20 @@ class _RemoteScreenState extends State<RemoteScreen> {
     });
   }
 
+  /// A Media panel button JawnPlay refused (a dialog open on the PC, an
+  /// episode still downloading, ...): said here, where the panel is.
+  void _onPanelNotice(String m) {
+    if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? false)) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+          SnackBar(content: Text(m), behavior: SnackBarBehavior.floating));
+  }
+
   @override
   void dispose() {
+    _panelNotices?.cancel();
+    _jp?.dispose();
     _ft?.removeListener(_onFiles);
     _hwVolume.onVolume = null;
     if (--_live == 0) {
@@ -358,7 +387,7 @@ class _RemoteScreenState extends State<RemoteScreen> {
             // A panel whose feature was hidden in Settings would have no
             // toggle left to close it.
             if (_media && s.isFeatureVisible('media'))
-              _MediaBar(client: client),
+              _MediaBar(client: client, jp: _jp!),
             _MouseButtons(client: client),
             if (_keyboard && s.isFeatureVisible('keyboard'))
               KeyboardBar(
@@ -667,22 +696,62 @@ class _MouseButtons extends StatelessWidget {
   }
 }
 
-/// Media transport + system-volume controls. Everything is sent as a named key
-/// the server maps to the VK_MEDIA_* / VK_VOLUME_* virtual keys. Volume up/down
-/// repeat while held. A row on top opens the JawnPlay remote, which talks to
-/// JawnPlay itself (title, seek bar, player volume) instead of media keys.
-class _MediaBar extends StatelessWidget {
+/// Media transport + system-volume controls. Each button is a named key the
+/// server maps to the VK_MEDIA_* / VK_VOLUME_* virtual keys, except while
+/// JawnPlay is the one playing (decision 6, protocol §7.9): then play/pause
+/// and previous/next drive JawnPlay itself, and fall back to the key whenever
+/// JawnPlay can't take them. Volume and mute are always the PC's keys (the
+/// JawnPlay remote has JawnPlay's own). Volume up/down repeat while held.
+/// A row on top opens the JawnPlay remote (title, seek bar, library).
+class _MediaBar extends StatefulWidget {
   final RemoteClient client;
-  const _MediaBar({required this.client});
+  final JawnPlayController jp;
+  const _MediaBar({required this.client, required this.jp});
 
-  Widget _tap(IconData icon, String key) => Expanded(
+  @override
+  State<_MediaBar> createState() => _MediaBarState();
+}
+
+class _MediaBarState extends State<_MediaBar> {
+  late final JpPollDemand _demand;
+
+  @override
+  void initState() {
+    super.initState();
+    // Polled every 2 s while the panel shows, to know whether JawnPlay plays.
+    _demand =
+        JpPollDemand(widget.jp, every: JawnPlayController.panelPollEvery);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Not while a screen covers the remote (the JawnPlay screen polls for
+    // itself).
+    _demand.shown = ModalRoute.of(context)?.isCurrent ?? true;
+  }
+
+  @override
+  void dispose() {
+    _demand.dispose();
+    super.dispose();
+  }
+
+  /// [routed] took it (JawnPlay's), or else the media [key] goes.
+  void _press(bool Function() routed, String key) {
+    if (!routed()) widget.client.key(key);
+  }
+
+  Widget _tap(IconData icon, String key, bool Function() routed,
+          {String? label}) =>
+      Expanded(
         child: Padding(
           padding: const EdgeInsets.all(4),
           child: SizedBox(
             height: 52,
             child: FilledButton.tonal(
-              onPressed: () => client.key(key),
-              child: Icon(icon, size: 24),
+              onPressed: () => _press(routed, key),
+              child: Icon(icon, size: 24, semanticLabel: label),
             ),
           ),
         ),
@@ -690,85 +759,125 @@ class _MediaBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      color: const Color(0xFF0E1116),
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        // Slim on purpose: a tenth feature tile would narrow every other one.
-        _JawnPlayRow(
-          onTap: () => Navigator.of(context).push(MaterialPageRoute(
-              builder: (_) => JawnPlayScreen(client: client))),
-        ),
-        // Transport
-        Row(children: [
-          _tap(Icons.skip_previous, 'mediaprev'),
-          _tap(Icons.play_arrow, 'playpause'),
-          _tap(Icons.skip_next, 'medianext'),
-          _tap(Icons.stop, 'mediastop'),
-        ]),
-        // Volume
-        Row(children: [
-          Expanded(
-            flex: 3,
-            child: HoldRepeatButton(
-              icon: Icons.volume_down,
-              label: 'Volume down',
-              onFire: () => client.key('volumedown'),
+    final client = widget.client;
+    final jp = widget.jp;
+    return ListenableBuilder(
+      listenable: jp,
+      builder: (context, _) {
+        final routed = jp.routesMedia;
+        final title = jp.state?.title ?? '';
+        return Container(
+          color: const Color(0xFF0E1116),
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            // Slim on purpose: a tenth feature tile would narrow every other
+            // one.
+            _JawnPlayRow(
+              title: routed ? title : null,
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) =>
+                      JawnPlayScreen(client: client, controller: jp))),
             ),
-          ),
-          Expanded(
-            flex: 2,
-            child: Padding(
-              padding: const EdgeInsets.all(4),
-              child: SizedBox(
-                height: 52,
-                child: FilledButton.tonal(
-                  onPressed: () => client.key('volumemute'),
-                  child: const Icon(Icons.volume_off, size: 24),
+            // Transport
+            Row(children: [
+              _tap(Icons.skip_previous, 'mediaprev', jp.panelPrev,
+                  label: routed ? 'JawnPlay previous episode' : null),
+              _tap(Icons.play_arrow, 'playpause', jp.panelPlayPause,
+                  label: routed ? 'JawnPlay play or pause' : null),
+              _tap(Icons.skip_next, 'medianext', jp.panelNext,
+                  label: routed ? 'JawnPlay next episode' : null),
+              _tap(Icons.stop, 'mediastop', jp.panelStop),
+            ]),
+            // Volume: the PC's, even while JawnPlay plays (§7.9, option C).
+            Row(children: [
+              Expanded(
+                flex: 3,
+                child: HoldRepeatButton(
+                  icon: Icons.volume_down,
+                  label: 'Volume down',
+                  onFire: () => client.key('volumedown'),
                 ),
               ),
-            ),
-          ),
-          Expanded(
-            flex: 3,
-            child: HoldRepeatButton(
-              icon: Icons.volume_up,
-              label: 'Volume up',
-              onFire: () => client.key('volumeup'),
-            ),
-          ),
-        ]),
-      ]),
+              Expanded(
+                flex: 2,
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: SizedBox(
+                    height: 52,
+                    child: FilledButton.tonal(
+                      onPressed: () => client.key('volumemute'),
+                      child: const Icon(Icons.volume_off, size: 24),
+                    ),
+                  ),
+                ),
+              ),
+              Expanded(
+                flex: 3,
+                child: HoldRepeatButton(
+                  icon: Icons.volume_up,
+                  label: 'Volume up',
+                  onFire: () => client.key('volumeup'),
+                ),
+              ),
+            ]),
+          ]),
+        );
+      },
     );
   }
 }
 
-/// "JawnPlay ›": the Media panel's way into the JawnPlay remote.
+/// "JawnPlay ›": the Media panel's way into the JawnPlay remote. While the
+/// panel's transport buttons drive JawnPlay it says so, with what's playing.
 class _JawnPlayRow extends StatelessWidget {
   final VoidCallback onTap;
-  const _JawnPlayRow({required this.onTap});
+
+  /// What JawnPlay plays while the panel routes to it; null otherwise.
+  final String? title;
+  const _JawnPlayRow({required this.onTap, this.title});
 
   @override
   Widget build(BuildContext context) {
+    final routed = title != null;
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
       child: Material(
-        color: const Color(0xFF161C24),
+        color: routed ? const Color(0x334F8CFF) : const Color(0xFF161C24),
         borderRadius: BorderRadius.circular(10),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
-          child: const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             child: Row(children: [
-              Icon(Icons.smart_display, size: 18, color: Color(0xFF4F8CFF)),
-              SizedBox(width: 10),
+              const Icon(Icons.smart_display,
+                  size: 18, color: Color(0xFF4F8CFF)),
+              const SizedBox(width: 10),
               Expanded(
-                child: Text('JawnPlay',
-                    style:
-                        TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                child: routed
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                              title!.isEmpty
+                                  ? 'JawnPlay'
+                                  : 'JawnPlay · $title',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 13, fontWeight: FontWeight.w600)),
+                          const Text('Play, pause and skip control JawnPlay',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontSize: 11, color: Colors.white60)),
+                        ],
+                      )
+                    : const Text('JawnPlay',
+                        style: TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w600)),
               ),
-              Icon(Icons.chevron_right, size: 18, color: Colors.white38),
+              const Icon(Icons.chevron_right, size: 18, color: Colors.white38),
             ]),
           ),
         ),

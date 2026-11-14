@@ -12,6 +12,7 @@ import 'package:jawnremote/screens/gamepad_screen.dart';
 import 'package:jawnremote/screens/jawnplay_screen.dart';
 import 'package:jawnremote/screens/macro_editor_screen.dart';
 import 'package:jawnremote/screens/macros_screen.dart';
+import 'package:jawnremote/screens/settings_screen.dart';
 import 'package:jawnremote/services/discovery.dart';
 import 'package:jawnremote/services/file_transfer.dart';
 import 'package:jawnremote/services/hardware_volume.dart';
@@ -1719,11 +1720,14 @@ void main() {
     /// Pushes a JawnPlayScreen whose controller runs on the test's fake
     /// clock (holds, countdowns and the moving position all read it).
     Future<void> openJp(WidgetTester tester,
-        {bool caps = true, bool connected = true}) async {
+        {bool caps = true,
+        bool connected = true,
+        bool Function()? autoPresent}) async {
       client = FakeClient();
       if (connected) client.state = ConnState.connected;
       if (caps) client.caps = const {'jp': 1};
-      jp = JawnPlayController(client, now: () => tester.binding.clock.now());
+      jp = JawnPlayController(client,
+          now: () => tester.binding.clock.now(), autoPresent: autoPresent);
       addTearDown(jp.dispose);
       await tester.pumpWidget(MaterialApp(
           navigatorKey: nav, home: const Scaffold(body: Text('home'))));
@@ -2692,6 +2696,525 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       await answer(tester, snap({'muted': false}));
       expect(jp.muted, isFalse);
+    });
+
+    group('showing it on the TV', () {
+      List<Map<String, dynamic>> presents() =>
+          [for (final m in client.jps) if (m['cmd'] == 'present') m];
+      var op = 0;
+
+      /// JawnPlay takes command [id]: done, or [queued] to run in a moment.
+      Future<void> accept(WidgetTester tester, int id, String cmd,
+              {bool queued = false, Map<String, dynamic>? state}) =>
+          reply(tester, {
+            'cmd': cmd,
+            'id': id,
+            'ok': true,
+            if (queued) 'queued': true,
+            if (queued) 'op': ++op,
+            'state': state ?? snap(),
+          });
+
+      /// Taps [f]; the id of what that sent.
+      Future<int> press(WidgetTester tester, Finder f) async {
+        await tester.ensureVisible(f);
+        await tester.tap(f);
+        await tester.pump();
+        return lastCmd()['id'] as int;
+      }
+
+      Future<void> refuseCmd(WidgetTester tester, int id, String cmd,
+              String err) =>
+          reply(tester,
+              {'cmd': cmd, 'id': id, 'ok': false, 'err': err, 'msg': ''});
+
+      /// A poll's snapshot says JawnPlay has run the last queued command
+      /// ([cmd]): [ok], or refused with [err] and [msg].
+      Future<void> ran(WidgetTester tester, String cmd,
+              {bool ok = true,
+              String err = '',
+              String msg = '',
+              Map<String, dynamic>? state}) =>
+          answer(tester, {
+            ...state ?? snap(),
+            'last_op': {
+              'op': op,
+              'cmd': cmd,
+              'ok': ok,
+              'msg': msg,
+              if (!ok) 'err': err,
+            },
+          });
+
+      testWidgets('what the phone starts or resumes comes to the front once '
+          'JawnPlay takes it', (tester) async {
+        await openJp(tester);
+        await answer(tester, snap());
+
+        // Another episode: nothing until JawnPlay has run it (queued, then
+        // seen done), then to the front, full screen.
+        var id = await press(tester, find.byIcon(Icons.skip_next));
+        expect(presents(), isEmpty);
+        await accept(tester, id, 'next', queued: true);
+        await ran(tester, 'next');
+        expect(cmds(), ['next', 'present']);
+        expect(presents().last, containsPair('fs', true));
+
+        id = await press(tester, find.byIcon(Icons.skip_previous));
+        await accept(tester, id, 'prev', queued: true);
+        await ran(tester, 'prev');
+        expect(cmds().sublist(2), ['prev', 'present']);
+        expect(presents().last, containsPair('fs', true));
+
+        // Up next's Play now.
+        await tester.pump(const Duration(seconds: 1));
+        await answer(
+            tester,
+            snap({
+              'upnext': {'label': 'S02E06 · Attila', 'left_ms': 8200},
+            }));
+        id = await press(tester, find.text('Play now'));
+        await accept(tester, id, 'upnext_play', queued: true);
+        await ran(tester, 'upnext_play');
+        expect(cmds().sublist(4), ['upnext_play', 'present']);
+        expect(presents().last, containsPair('fs', true));
+
+        // Continue watching, from nothing playing.
+        const cont = 'Continue · Severance S02E05 · 12:34';
+        final idle = snap({'st': 'idle', 'title': '', 'ep': ''});
+        await tester.pump(const Duration(seconds: 1));
+        await answer(tester, {...idle, 'cont': cont});
+        id = await press(tester, find.text(cont));
+        await accept(tester, id, 'play_continue', queued: true, state: idle);
+        await ran(tester, 'play_continue');
+        expect(cmds().sublist(6), ['play_continue', 'present']);
+        expect(presents().last, containsPair('fs', true));
+
+        // Watch again starts it over: full screen too.
+        await tester.pump(const Duration(seconds: 1));
+        await answer(tester, snap({'st': 'ended', 'pos': 2950000}));
+        id = await press(tester, find.text('Watch again'));
+        await accept(tester, id, 'play', state: snap({'pos': 0}));
+        expect(cmds().sublist(8), ['play', 'present']);
+        expect(presents().last, containsPair('fs', true));
+
+        // Resuming: to the front as it is, full screen or not.
+        await tester.pump(const Duration(seconds: 1));
+        await answer(tester, snap({'st': 'paused'}));
+        id = await press(tester, find.byIcon(Icons.play_arrow));
+        await accept(tester, id, 'play');
+        expect(cmds().sublist(10), ['play', 'present']);
+        expect(presents().last, containsPair('fs', false));
+        expect(presents(), hasLength(6));
+
+        // Pausing, and everything else, leaves the PC's windows alone.
+        id = await press(tester, find.byIcon(Icons.pause));
+        await accept(tester, id, 'pause', state: snap({'st': 'paused'}));
+        id = await press(tester, find.text('Subtitles'));
+        await accept(tester, id, 'cycle_sub', state: snap({'st': 'paused'}));
+        id = await press(tester, find.text('Fullscreen'));
+        await accept(tester, id, 'fullscreen',
+            state: snap({'st': 'paused', 'fs': true}));
+        expect(presents(), hasLength(6));
+
+        // Refused: nothing comes forward.
+        id = await press(tester, find.byIcon(Icons.play_arrow));
+        await refuseCmd(tester, id, 'play', 'busy');
+        for (final err in ['nothing', 'busy', 'not_downloaded', 'dialog']) {
+          jp.next();
+          await refuseCmd(tester, lastCmd()['id'] as int, 'next', err);
+        }
+        jp.playContinue();
+        await refuseCmd(tester, lastCmd()['id'] as int, 'play_continue',
+            'nothing');
+        expect(presents(), hasLength(6));
+        expect(cmds().last, 'play_continue');
+      });
+
+      testWidgets('never while JawnPlay isn\'t answering', (tester) async {
+        await openJp(tester);
+        jp.showOnTv(); // no answer yet
+        expect(presents(), isEmpty);
+        await answer(tester, snap());
+
+        // JawnPlay closed after taking the skip: nothing to bring forward.
+        final id = await press(tester, find.byIcon(Icons.skip_next));
+        await tester.pump(const Duration(seconds: 1));
+        await refuse(tester, 'not_running');
+        expect(find.text('JawnPlay isn\'t open'), findsOneWidget);
+        await reply(tester,
+            {'cmd': 'next', 'id': id, 'ok': true, 'queued': true, 'op': 1});
+        jp.showOnTv();
+        expect(presents(), isEmpty);
+        expect(cmds(), ['next']);
+
+        // The link went down and up before the reply: nothing carries over.
+        await tester.pump(const Duration(seconds: 1));
+        await answer(tester, snap());
+        final id2 = await press(tester, find.byIcon(Icons.skip_next));
+        client.emit(ConnState.connecting);
+        await tester.pump();
+        jp.showOnTv(); // the link is down
+        client.emit(ConnState.connected);
+        await tester.pump();
+        await accept(tester, id2, 'next', queued: true);
+        expect(presents(), isEmpty);
+        expect(cmds(), ['next', 'next']);
+      });
+
+      testWidgets('with the setting off nothing comes forward on its own; Show '
+          'on TV still works', (tester) async {
+        var on = false;
+        await openJp(tester, autoPresent: () => on);
+        await answer(tester, snap({'st': 'paused'}));
+        var id = await press(tester, find.byIcon(Icons.play_arrow));
+        await accept(tester, id, 'play');
+        id = await press(tester, find.byIcon(Icons.skip_next));
+        await accept(tester, id, 'next', queued: true);
+        await ran(tester, 'next');
+        expect(presents(), isEmpty);
+
+        await press(tester, find.text('Show on TV'));
+        expect(presents(), hasLength(1));
+        expect(lastCmd(), containsPair('cmd', 'present'));
+        expect(lastCmd(), containsPair('fs', false));
+
+        // Switched on: it applies from the next one.
+        on = true;
+        jp.prev();
+        await accept(tester, lastCmd()['id'] as int, 'prev', queued: true);
+        await ran(tester, 'prev');
+        expect(presents(), hasLength(2));
+        expect(presents().last, containsPair('fs', true));
+      });
+
+      testWidgets('the Settings switch: on by default, saved, and followed by '
+          'the JawnPlay screen', (tester) async {
+        const label = 'Bring JawnPlay to the front when playing from the phone';
+        expect(settings.jawnPlayToFront, isTrue);
+        await open(tester, (_) => const SettingsScreen());
+        await tester.scrollUntilVisible(find.text(label), 100);
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+        expect(settings.jawnPlayToFront, isFalse);
+        final saved = Settings();
+        await saved.load();
+        expect(saved.jawnPlayToFront, isFalse);
+        nav.currentState!.pop();
+        await tester.pumpAndSettle();
+
+        // A JawnPlay screen of the app's own (no controller handed in).
+        client.caps = const {'jp': 1};
+        nav.currentState!.push(
+            MaterialPageRoute(builder: (_) => JawnPlayScreen(client: client)));
+        await step(tester);
+        await answer(tester, snap());
+        var id = await press(tester, find.byIcon(Icons.skip_next));
+        await accept(tester, id, 'next', queued: true);
+        await ran(tester, 'next');
+        expect(presents(), isEmpty);
+
+        await settings.setJawnPlayToFront(true);
+        id = await press(tester, find.byIcon(Icons.skip_next));
+        await accept(tester, id, 'next', queued: true);
+        await ran(tester, 'next');
+        expect(presents(), hasLength(1));
+        expect(presents().last, containsPair('fs', true));
+        nav.currentState!.pop();
+        await step(tester);
+      });
+
+      testWidgets('a JawnPlay from before present: asked once a link, quietly',
+          (tester) async {
+        final notes = <String>[];
+        await openJp(tester);
+        jp.notices.listen(notes.add);
+        final old = snap({'ver': '0.5.3'});
+        await answer(tester, old);
+        expect(find.text('Show on TV'), findsOneWidget);
+
+        jp.next();
+        await accept(tester, lastCmd()['id'] as int, 'next',
+            queued: true, state: old);
+        await ran(tester, 'next', state: old);
+        await reply(tester, {
+          'cmd': 'present',
+          'id': presents().single['id'],
+          'ok': false,
+          'err': 'unknown_cmd',
+          'msg': 'Unknown command',
+          'state': old,
+        });
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(notes, isEmpty, reason: 'nobody asked for it');
+        expect(find.text('Show on TV'), findsNothing);
+        jp.prev();
+        await accept(tester, lastCmd()['id'] as int, 'prev',
+            queued: true, state: old);
+        expect(presents(), hasLength(1));
+        await tester.pump(const Duration(seconds: 1));
+        await answer(tester, old);
+        expect(find.text('Show on TV'), findsNothing);
+
+        // JawnPlay updated meanwhile, same link: worth asking again.
+        final updated = snap({'ver': '0.6.0'});
+        await tester.pump(const Duration(seconds: 1));
+        await answer(tester, updated);
+        expect(find.text('Show on TV'), findsOneWidget);
+        // Asked for: says what to do, and goes.
+        await press(tester, find.text('Show on TV'));
+        expect(presents(), hasLength(2));
+        await reply(tester, {
+          'cmd': 'present',
+          'id': presents().last['id'],
+          'ok': false,
+          'err': 'unknown_cmd',
+          'msg': 'Unknown command',
+          'state': updated,
+        });
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(notes, ['Update JawnPlay on the PC to use that.']);
+        expect(find.text('Update JawnPlay on the PC to use that.'),
+            findsOneWidget);
+        expect(find.text('Show on TV'), findsNothing);
+
+        // A new link (maybe to an updated PC): asked again.
+        client.session++;
+        client.emit(ConnState.connected);
+        await tester.pump();
+        await answer(tester, updated);
+        expect(find.text('Show on TV'), findsOneWidget);
+        jp.next();
+        await accept(tester, lastCmd()['id'] as int, 'next',
+            queued: true, state: updated);
+        await ran(tester, 'next', state: updated);
+        expect(presents(), hasLength(3));
+      });
+
+      testWidgets('couldn\'t come to the front: a taskbar hint, once a minute '
+          'on its own, always for Show on TV', (tester) async {
+        final notes = <String>[];
+        await openJp(tester);
+        jp.notices.listen(notes.add);
+        await answer(tester, snap());
+        Future<void> front(Object? front, {bool asked = false}) async {
+          if (asked) {
+            jp.showOnTv();
+          } else {
+            jp.next();
+            await accept(tester, lastCmd()['id'] as int, 'next', queued: true);
+            await ran(tester, 'next');
+          }
+          await reply(tester, {
+            'cmd': 'present',
+            'id': presents().last['id'],
+            'ok': true,
+            'hwnd': 1312,
+            'pid': 4242,
+            'front': ?front,
+            'state': snap(),
+          });
+        }
+
+        await front(true);
+        await front(null); // a PC server that doesn't bring windows forward
+        expect(notes, isEmpty);
+        await front(false);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.text(JawnPlayController.frontHint), findsOneWidget);
+        expect(notes, [JawnPlayController.frontHint]);
+
+        // Not after every episode.
+        await tester.pump(const Duration(seconds: 10));
+        await front(false);
+        await tester.pump(const Duration(seconds: 40));
+        await front(false);
+        expect(notes, hasLength(1));
+        // Show on TV was asked for: it says how that went.
+        await front(false, asked: true);
+        expect(notes, hasLength(2));
+        // Its hint counts toward the minute.
+        await tester.pump(const Duration(seconds: 30));
+        await front(false);
+        expect(notes, hasLength(2));
+        await tester.pump(const Duration(seconds: 31));
+        await front(false);
+        expect(notes, hasLength(3));
+        expect(presents(), hasLength(8));
+      });
+
+      testWidgets('front:false says why: a locked PC gets its own hint, no '
+          'window or a server snag gets none', (tester) async {
+        final notes = <String>[];
+        await openJp(tester);
+        jp.notices.listen(notes.add);
+        await answer(tester, snap());
+        Future<void> front(String? why, {bool asked = false}) async {
+          if (asked) {
+            jp.showOnTv();
+          } else {
+            jp.next();
+            await accept(tester, lastCmd()['id'] as int, 'next', queued: true);
+            await ran(tester, 'next');
+          }
+          await reply(tester, {
+            'cmd': 'present',
+            'id': presents().last['id'],
+            'ok': true,
+            'hwnd': 1312,
+            'pid': 4242,
+            'front': false,
+            'front_why': ?why,
+            'state': snap(),
+          });
+        }
+
+        // Nothing to click, nothing to say: no JawnPlay window to show (the
+        // next poll tells), or the PC's server hit a snag. Not even for Show
+        // on TV, and the minute isn't used up.
+        await front('gone');
+        await front('error');
+        await front('gone', asked: true);
+        expect(notes, isEmpty);
+        await front('locked');
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.text(JawnPlayController.lockedHint), findsOneWidget);
+        expect(notes, [JawnPlayController.lockedHint]);
+        // The same once-a-minute limit as the taskbar hint, shared with it.
+        await tester.pump(const Duration(seconds: 10));
+        await front('refused');
+        await front('locked');
+        expect(notes, hasLength(1));
+        await tester.pump(const Duration(seconds: 51));
+        // An unknown reason reads as refused.
+        await front('something_new');
+        expect(notes, [
+          JawnPlayController.lockedHint,
+          JawnPlayController.frontHint,
+        ]);
+        await front('locked', asked: true);
+        expect(notes.last, JawnPlayController.lockedHint);
+        expect(notes, hasLength(3));
+      });
+
+      testWidgets('a queued command: to the front once JawnPlay has run it, '
+          'and not if it failed', (tester) async {
+        final notes = <String>[];
+        await openJp(tester);
+        jp.notices.listen(notes.add);
+        await answer(tester, snap());
+
+        // Taken, but it runs on JawnPlay's GUI thread next, which starting a
+        // stream can tie up past a present's 1 s expiry: the present waits
+        // for a snapshot showing it done, and a poll goes now to fetch one.
+        final before = polls();
+        var id = await press(tester, find.byIcon(Icons.skip_next));
+        await accept(tester, id, 'next', queued: true);
+        expect(presents(), isEmpty);
+        expect(polls(), before + 1);
+        await refuse(tester, 'expired'); // still busy with it
+        expect(presents(), isEmpty);
+        await tester.pump(const Duration(seconds: 1));
+        await ran(tester, 'next');
+        expect(presents(), hasLength(1));
+        expect(presents().last, containsPair('fs', true));
+        // Later snapshots still say so: not again.
+        await tester.pump(const Duration(seconds: 1));
+        await ran(tester, 'next');
+        expect(presents(), hasLength(1));
+
+        // It didn't go through: nothing comes forward (no full screen for
+        // what was on before), and the phone says why.
+        id = await press(tester, find.byIcon(Icons.skip_next));
+        await accept(tester, id, 'next', queued: true);
+        await ran(tester, 'next',
+            ok: false,
+            err: 'not_downloaded',
+            msg: 'Episode still downloading: 40%');
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(presents(), hasLength(1));
+        expect(notes, ['Episode still downloading: 40%']);
+
+        // Two in a row, the first's outcome never reported (the second's
+        // took its place): both have run, so one present for them.
+        id = await press(tester, find.byIcon(Icons.skip_next));
+        final id2 = await press(tester, find.byIcon(Icons.skip_previous));
+        await accept(tester, id, 'next', queued: true); // a poll goes
+        await accept(tester, id2, 'prev', queued: true);
+        expect(presents(), hasLength(1));
+        await ran(tester, 'prev');
+        expect(presents(), hasLength(2));
+        expect(presents().last, containsPair('fs', true));
+
+        // A present that never ran (expired behind something else, or the
+        // PC's server gave up waiting) goes once more, quietly.
+        await reply(tester, {
+          'cmd': 'present',
+          'id': presents().last['id'],
+          'ok': false,
+          'err': 'expired',
+          'msg': 'Request expired',
+        });
+        expect(presents(), hasLength(3));
+        expect(presents().last, containsPair('fs', true));
+        await reply(tester, {
+          'cmd': 'present',
+          'id': presents().last['id'],
+          'ok': false,
+          'err': 'busy',
+          'msg': '',
+        });
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(presents(), hasLength(3));
+        expect(notes, hasLength(1));
+      });
+
+      testWidgets('the screen hidden: nothing to poll with, so the present '
+          'goes without waiting', (tester) async {
+        await openJp(tester);
+        await answer(tester, snap());
+
+        // Hidden after JawnPlay took it: the present waiting on its outcome
+        // goes now (JawnPlay still runs it after the command).
+        var id = await press(tester, find.byIcon(Icons.skip_next));
+        await accept(tester, id, 'next', queued: true);
+        expect(presents(), isEmpty);
+        jp.stop();
+        expect(presents(), hasLength(1));
+        expect(presents().last, containsPair('fs', true));
+
+        // Hidden before JawnPlay's reply: it goes with the reply, rather
+        // than whenever the screen is next seen.
+        jp.start();
+        await answer(tester, snap());
+        id = await press(tester, find.byIcon(Icons.skip_previous));
+        jp.stop();
+        await accept(tester, id, 'prev', queued: true);
+        expect(presents(), hasLength(2));
+        jp.start();
+        await ran(tester, 'prev');
+        expect(presents(), hasLength(2));
+      });
+
+      testWidgets('Show on TV with nothing playing, and while a stream '
+          'prepares', (tester) async {
+        await openJp(tester);
+        final idle = snap({'st': 'idle', 'title': '', 'ep': ''});
+        await answer(tester, idle);
+        expect(find.text('Nothing playing'), findsOneWidget);
+        await press(tester, find.text('Show on TV'));
+        expect(presents(), hasLength(1));
+        expect(presents().last, containsPair('fs', false));
+
+        const cont = 'Continue · Severance S02E05 · 12:34';
+        await tester.pump(const Duration(seconds: 1));
+        await answer(tester, {...idle, 'preparing': true, 'cont': cont});
+        expect(find.text('Preparing stream…'), findsOneWidget);
+        expect(find.text(cont), findsOneWidget);
+        await press(tester, find.text('Show on TV'));
+        expect(presents(), hasLength(2));
+        expect(presents().last, containsPair('fs', false));
+      });
     });
 
     testWidgets('landscape and small portrait phones: nothing overflows',

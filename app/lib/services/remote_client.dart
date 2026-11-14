@@ -140,8 +140,11 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
   DateTime _lastInbound = DateTime.fromMillisecondsSinceEpoch(0);
   // Bytes of a line still arriving. Lines are split on the raw '\n' byte and
   // decoded whole: decoding each TCP read on its own garbles a character
-  // whose UTF-8 bytes straddle two reads.
-  final BytesBuilder _pending = BytesBuilder(copy: true);
+  // whose UTF-8 bytes straddle two reads. The pieces are kept as they came
+  // (each read's tail is copied once, here) and joined once, when the line's
+  // '\n' arrives: a big frame (a JawnPlay library page is up to ~260 KB)
+  // over many reads costs time in proportion to its size, never more.
+  final BytesBuilder _pending = BytesBuilder(copy: false);
 
   /// Bumped every time the PC accepts us. Work that outlives one link (a
   /// macro waiting between steps) checks it so it never carries on into a
@@ -188,6 +191,10 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
 
   /// The PIN this client connects with (the one last passed to [connect]).
   String get pin => _pin;
+
+  /// The address this client connects to (the one last passed to
+  /// [connect]); '' before that.
+  String get host => _host;
 
   /// True once the PC has accepted us since the last [connect].
   bool get everConnected => _everConnected;
@@ -283,6 +290,17 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
   static bool _unfixable(Object e) =>
       e is ArgumentError || e.toString().contains('Failed host lookup');
 
+  /// Feeds [data] to the line splitter as if the socket had read it.
+  @visibleForTesting
+  void debugReceive(List<int> data) => _onData(data);
+
+  // A read's [start, end) without copying it: decoded (or joined into a new
+  // buffer) before this read handler returns.
+  static List<int> _slice(List<int> data, int start, int end) =>
+      data is Uint8List
+          ? Uint8List.sublistView(data, start, end)
+          : data.sublist(start, end);
+
   void _onData(List<int> data) {
     _lastInbound = DateTime.now(); // any byte proves the link is alive
     final sock = _sock;
@@ -292,10 +310,10 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
       if (nl < 0) break;
       final List<int> bytes;
       if (_pending.isEmpty) {
-        bytes = data.sublist(start, nl);
+        bytes = _slice(data, start, nl);
       } else {
-        _pending.add(data.sublist(start, nl));
-        bytes = _pending.takeBytes();
+        _pending.add(_slice(data, start, nl));
+        bytes = _pending.takeBytes(); // the one join
       }
       start = nl + 1;
       final line = utf8.decode(bytes, allowMalformed: true).trim();

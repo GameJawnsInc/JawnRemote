@@ -6,17 +6,22 @@ server.py and web_remote.py.
 
 Every OS lookup the bridge makes (jp.OS_HOOKS) is patched: the dev PC may
 really run JawnPlay, so an unpatched pipe listing would report "old" and an
-unpatched launch could start it. JawnPlay itself is a fake listener on
-127.0.0.1:0, LOCALAPPDATA is a temp dir, and the server binds 127.0.0.1:0.
+unpatched launch could start it. So is every window call `present` makes
+(winfocus.OS_HOOKS, faked by test_winfocus.FakeDesktop): no test raises a real
+window or injects input. JawnPlay itself is a fake listener on 127.0.0.1:0,
+LOCALAPPDATA is a temp dir, and the server binds 127.0.0.1:0.
 """
 import base64
 import hashlib
+import html.parser
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import struct
+import subprocess
 import tempfile
 import threading
 import time
@@ -26,6 +31,8 @@ from unittest import mock
 import jawnplay_bridge as jp
 import server as srv
 import web_remote
+import winfocus
+from test_winfocus import FakeDesktop
 
 REAL_SHELL_OPEN = jp.shell_open     # before any test patches it
 
@@ -168,6 +175,12 @@ class BridgeCase(unittest.TestCase):
         self.assertEqual(set(fakes), set(jp.OS_HOOKS))
         for name, fake in fakes.items():
             self._patch(jp, name, fake)
+        # The desktop `present` would act on: no windows unless a test adds one.
+        self.desk = FakeDesktop()
+        fakes = self.desk.hooks()
+        self.assertEqual(set(fakes), set(winfocus.OS_HOOKS))
+        for name, fake in fakes.items():
+            self._patch(winfocus, name, fake)
         p = mock.patch.dict(os.environ, {"LOCALAPPDATA": self.tmp})
         p.start()
         self.addCleanup(p.stop)
@@ -751,6 +764,184 @@ class UnavailableTest(BridgeCase):
         self.assertEqual(self.opened, [])
 
 
+class PresentTest(BridgeCase):
+    """`present` (P1.5, "Show it on the TV"): JawnPlay un-minimizes its window
+    and names it, and the bridge brings that window to the front. Only a
+    window of the sidecar's own JawnPlay process, and the phone hears how it
+    went in "front"."""
+
+    HWND = 0x1A2B           # JawnPlay's window
+    USER = 0x3C4D           # the user's browser, in front
+    USER_PID = 900
+    STATE = {"st": "playing", "fs": True}
+
+    def setUp(self):
+        super().setUp()
+        self.fake = self.run_jawnplay()
+        self.desk.add(self.HWND, self.PID)
+        self.desk.add(self.USER, self.USER_PID, tid=555)
+        self.desk.fg = self.USER
+        self.answer = {"ok": True, "hwnd": self.HWND, "pid": self.PID,
+                       "state": self.STATE}
+        self.fake.reply = lambda req: self.answer
+        self.release = threading.Event()        # for a desktop call that hangs
+        self.addCleanup(lambda: self.assertTrue(wait_for(self.slot_free),
+                                                "a winfocus thread never finished"))
+        self.addCleanup(self.release.set)
+
+    @staticmethod
+    def slot_free():
+        if winfocus._inflight.acquire(blocking=False):
+            winfocus._inflight.release()
+            return True
+        return False
+
+    def present(self, **kw):
+        return jp.call({"t": "jp", "cmd": "present", "id": 3, **kw})
+
+    def test_brings_jawnplays_window_to_the_front(self):
+        reply = self.present(fs=True)
+        self.assertEqual(reply, {**self.answer, "front": True})
+        req = dict(self.fake.requests[0])
+        req.pop("exp")
+        self.assertEqual(req, {"cmd": "present", "fs": True, "token": "tok-1"})
+        self.assertEqual(self.desk.fg, self.HWND)
+        self.assertEqual(self.desk.actions(), [("nudge_input", ()),
+                                               ("set_foreground", (self.HWND,)),
+                                               ("to_top", (self.HWND,))])
+
+    def test_already_in_front(self):
+        self.desk.fg = self.HWND
+        self.assertEqual(self.present(), {**self.answer, "front": True})
+        self.assertEqual(self.desk.actions(), [])
+
+    def test_front_false_when_windows_refuses(self):
+        self.desk.wins = set()
+        t0 = time.monotonic()
+        self.assertEqual(self.present(), {**self.answer, "front": False,
+                                          "front_why": "refused"})
+        self.assertLess(time.monotonic() - t0, jp.FRONT_WAIT)
+        self.assertEqual(self.desk.fg, self.USER)
+
+    def test_a_locked_pc_is_not_a_refusal(self):
+        # The lock screen is up: JawnPlay can't be seen, and there's no
+        # taskbar button to click, so the phone mustn't suggest one.
+        self.desk.locked = True
+        self.desk.fg, self.desk.sent, self.desk.wins = 0, 0, set()
+        self.assertEqual(self.present(fs=True), {**self.answer, "front": False,
+                                                 "front_why": "locked"})
+
+    def test_no_window_to_show_is_gone(self):
+        # JawnPlay closing: its window is hidden by the time we get to it.
+        self.desk.windows[self.HWND]["visible"] = False
+        self.assertEqual(self.present(), {**self.answer, "front": False,
+                                          "front_why": "gone"})
+        self.assertEqual(self.desk.actions(), [])
+        # A ctypes surprise on the server's side.
+        self.desk.windows[self.HWND]["visible"] = True
+        self.desk.sfw_raises = OSError("boom")
+        self.assertEqual(self.present(), {**self.answer, "front": False,
+                                          "front_why": "error"})
+
+    def test_never_another_programs_window(self):
+        # JawnPlay (or whatever answers in its place) names the user's window,
+        # and even vouches for it with that window's pid: the bridge goes by
+        # the sidecar's pid, checked against the process's image beforehand.
+        for pid in (self.PID, self.USER_PID):
+            self.desk.calls.clear()
+            self.answer = {"ok": True, "hwnd": self.USER, "pid": pid, "state": self.STATE}
+            self.assertEqual(self.present(), {**self.answer, "front": False,
+                                              "front_why": "gone"})
+            self.assertEqual(self.desk.calls, [("window_thread_pid", (self.USER,))])
+        self.assertEqual(self.desk.fg, self.USER)
+
+    def test_refusals_pass_through_untouched(self):
+        for answer in (
+                {"ok": False, "err": "dialog", "msg": "Settings", "state": self.STATE},
+                {"ok": False, "err": "bad_args", "msg": "fs: bool", "state": self.STATE},
+                {"ok": False, "err": "closing", "msg": "JawnPlay is closing"},
+                {"ok": False, "err": "error", "msg": "boom", "hwnd": self.HWND},
+                {"ok": "yes", "hwnd": self.HWND}):
+            self.answer = answer
+            self.assertEqual(self.present(), answer)
+        self.assertEqual(self.desk.calls, [])
+
+    def test_an_older_jawnplay_without_present_passes_through(self):
+        self.answer = {"ok": False, "err": "unknown_cmd",
+                       "msg": "Update JawnPlay on the PC to use that.",
+                       "state": {"api": 1, "ver": "0.6.0", "st": "playing"}}
+        self.assertEqual(self.present(fs=True), self.answer)
+        self.assertEqual(self.desk.calls, [])
+
+    def test_ok_without_a_usable_hwnd_passes_through(self):
+        for hwnd in (None, 0, -5, True, "6699", 6699.0, 1 << 64):
+            self.answer = {"ok": True, "hwnd": hwnd, "state": self.STATE}
+            self.assertEqual(self.present(), self.answer, hwnd)
+        self.answer = {"ok": True, "state": self.STATE}
+        self.assertEqual(self.present(), self.answer)
+        self.assertEqual(self.desk.calls, [])
+
+    def test_only_present_gets_the_follow_up(self):
+        for cmd in ("state", "play", "Present", "fullscreen"):
+            self.assertEqual(jp.call({"cmd": cmd}), self.answer, cmd)
+        self.assertEqual(self.desk.calls, [])
+
+    def test_not_ready_never_reaches_the_desktop(self):
+        self.write_sidecar(state="stopped", port=0, token="")
+        self.assertEqual(self.present()["err"], "not_running")
+        self.assertEqual((self.fake.requests, self.desk.calls), ([], []))
+
+    def test_a_slow_switch_leaves_front_out_and_never_stacks(self):
+        self._patch(jp, "FRONT_WAIT", 0.2)
+        self.desk.block["nudge_input"] = self.release   # stuck on a busy app
+        t0 = time.monotonic()
+        reply = self.present()
+        self.assertLess(time.monotonic() - t0, 0.2 + 0.5)
+        self.assertEqual(reply, self.answer)            # no "front" either way
+        # Tapped again while that one still hangs: no second attempt.
+        self.assertEqual(self.present(), self.answer)
+        self.assertEqual(self.desk.names(("nudge_input",)), ["nudge_input"])
+        self.release.set()
+        self.assertTrue(wait_for(self.slot_free))
+        del self.desk.block["nudge_input"]
+        self.desk.fg = self.USER
+        self.assertEqual(self.present(), {**self.answer, "front": True})
+
+    def test_a_relaunched_jawnplay_is_checked_by_its_new_pid(self):
+        new_pid, new_hwnd = 5151, 0x5E5E
+        self.alive[new_pid] = self.exe
+        self.desk.add(new_hwnd, new_pid)
+
+        def relaunched(names):
+            def reply(req):
+                if req["token"] == "tok-1":
+                    self.write_sidecar(port=self.fake.port, token="tok-2", pid=new_pid)
+                    return {"ok": False, "err": "auth"}
+                return {"ok": True, "hwnd": names, "pid": new_pid, "state": self.STATE}
+            return reply
+        self.fake.reply = relaunched(new_hwnd)
+        self.assertTrue(self.present()["front"])
+        self.assertEqual(self.desk.fg, new_hwnd)
+        # The old instance's window is no longer JawnPlay's to raise.
+        self.write_sidecar(port=self.fake.port)
+        self.desk.calls.clear()
+        self.fake.reply = relaunched(self.HWND)
+        self.assertFalse(self.present()["front"])
+        self.assertEqual(self.desk.calls, [("window_thread_pid", (self.HWND,))])
+
+    def test_through_the_worker_logged_without_the_token(self):
+        sent, logs = [], []
+        w = jp.JpWorker(send=sent.append, log=logs.append)     # the real call()
+        self.addCleanup(w.stop)
+        w.submit({"t": "jp", "cmd": "present", "fs": True, "id": 5})
+        self.assertTrue(wait_for(lambda: len(sent) == 1))
+        self.assertEqual(sent[0], {**self.answer, "front": True,
+                                   "t": "jp", "cmd": "present", "id": 5})
+        self.assertEqual(len(logs), 1)
+        self.assertIn("jp present: in front (input", logs[0])
+        self.assertNotIn("tok-1", logs[0])
+
+
 class RealProcessListTest(unittest.TestCase):
     def test_lists_only_live_jawnplay_exes_and_never_raises(self):
         before = time.time()
@@ -914,6 +1105,88 @@ class WorkerTest(BridgeCase):
 
 
 # --------------------------------------------------------------------------- #
+#  P2: library pages on the bulk lane (JAWNPLAY_PROTOCOL.md section 7.8)
+# --------------------------------------------------------------------------- #
+LIB_REV = "9f2c4e7a10b3d685"
+
+
+def library_page(size):
+    """A contract-shaped `library` reply of about `size` bytes (section 7.4)."""
+    item = {"k": "c_3fa94c1e0b7d2a55", "kind": "show", "title": "Severance (2022)",
+            "sub": "2 seasons · Resume S02E04", "st": "ready", "eps": 19,
+            "watched": 12, "prog": True, "play": "Resume S02E04 at 12:34",
+            "over": "Start S02E04 over"}
+    items = [dict(item, k="c_%016x" % i) for i in range(size // len(json.dumps(item)))]
+    return {"ok": True, "rev": LIB_REV, "total": len(items), "offset": 0,
+            "next_offset": None, "sort": "Recently added", "items": items,
+            "state": {"st": "idle", "lib_rev": LIB_REV}}
+
+
+class LibraryBudgetTest(BridgeCase):
+    """The bridge needs no change for P2: it forwards `library` / `episodes`
+    unread, and their replies (pages of at most ~265 KB) fit the bulk lane."""
+
+    def make_worker(self):
+        self.sent = []
+        w = jp.JpWorker(send=self.sent.append)  # the real call(), to the fake
+        self.addCleanup(w.stop)
+        return w
+
+    def test_a_library_page_on_the_bulk_lane_arrives_intact(self):
+        page = library_page(300 * 1024)
+        self.assertGreater(len(json.dumps(page)), 290 * 1024)
+        fake = self.run_jawnplay(reply=lambda req: page)
+        w = self.make_worker()
+        sent_at = time.time()
+        w.submit({"t": "jp", "cmd": "library", "id": 7, "lane": "bulk", "since": "0" * 16})
+        self.assertTrue(wait_for(lambda: self.sent))
+        self.assertEqual(self.sent, [{**page, "t": "jp", "cmd": "library", "id": 7}])
+        req = dict(fake.requests[0])
+        self.assertEqual(req.pop("token"), "tok-1")
+        self.assertAlmostEqual(req.pop("exp"), sent_at + jp.BULK_TTL, delta=1.0)
+        self.assertEqual(req, {"cmd": "library", "since": "0" * 16})
+
+    def test_a_reply_over_the_cap_is_an_error_never_a_cut_list(self):
+        head, tail = b'{"ok":true,"items":["', b'"]}'
+
+        def sized(n):       # a reply line of exactly n bytes, plus its newline
+            return lambda req: head + b"a" * (n - len(head) - len(tail)) + tail + b"\n"
+        fake = self.run_jawnplay()
+        w = self.make_worker()
+        fake.reply = sized(jp.REPLY_MAX)
+        w.submit({"t": "jp", "cmd": "library", "id": 1, "lane": "bulk"})
+        self.assertTrue(wait_for(lambda: len(self.sent) == 1, timeout=10))
+        self.assertTrue(self.sent[0]["ok"])
+        fake.reply = sized(jp.REPLY_MAX + 1)
+        w.submit({"t": "jp", "cmd": "episodes", "k": "c_" + "0" * 16, "id": 2,
+                  "lane": "bulk"})
+        self.assertTrue(wait_for(lambda: len(self.sent) == 2, timeout=10))
+        got = self.sent[1]
+        self.assertEqual((got["ok"], got["err"], got["cmd"], got["id"]),
+                         (False, "error", "episodes", 2))
+        self.assertNotIn("items", got)
+
+    def test_a_bulk_request_waits_behind_no_control_poll(self):
+        polls_held = threading.Event()
+
+        def reply(req):
+            if req["cmd"] == "state":
+                polls_held.wait(5)      # JawnPlay slow to answer the polls
+            return {"ok": True, "state": {"st": "idle", "lib_rev": LIB_REV}}
+        self.run_jawnplay(reply=reply)
+        w = self.make_worker()
+        for i in range(3):
+            w.submit({"t": "jp", "cmd": "state", "id": i})
+        w.submit({"t": "jp", "cmd": "library", "id": 9, "lane": "bulk", "since": LIB_REV})
+        self.assertTrue(wait_for(lambda: self.sent))
+        self.assertEqual([s["id"] for s in self.sent], [9])
+        polls_held.set()
+        self.assertTrue(wait_for(lambda: len(self.sent) == 4))
+        self.assertEqual([(s["id"], s["ok"]) for s in self.sent],
+                         [(9, True), (0, True), (1, True), (2, True)])
+
+
+# --------------------------------------------------------------------------- #
 #  The real server: app TCP path and browser WebSocket path
 # --------------------------------------------------------------------------- #
 def ws_frame(obj):
@@ -1011,6 +1284,434 @@ class ServerTest(BridgeCase):
         self.assertEqual(ws_read(f), {"t": "pong"})
         self.assertEqual(ws_read(f), {"ok": True, "state": {"st": "playing"},
                                       "t": "jp", "cmd": "state", "id": 8})
+
+    def test_browser_websocket_library_page(self):
+        # P2: the browser's JawnPlay tab asks for the library on the bulk lane;
+        # a ~300 KB page reaches it as one frame (64-bit length), intact.
+        page = library_page(300 * 1024)
+        self.fake.reply = lambda req: page
+        s, f = self.connect()
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        s.sendall(("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                   "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                   f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
+                  .encode("latin-1"))
+        self.assertIn(b" 101 ", f.readline())
+        while f.readline() not in (b"\r\n", b""):
+            pass
+        s.sendall(ws_frame({"t": "hello", "pin": self.PIN}))
+        self.assertTrue(ws_read(f)["ok"])
+        s.sendall(ws_frame({"t": "jp", "cmd": "library", "id": 21, "lane": "bulk"}))
+        s.sendall(ws_frame({"t": "ping"}))
+        self.assertEqual(ws_read(f), {"t": "pong"})
+        self.assertEqual(ws_read(f), {**page, "t": "jp", "cmd": "library", "id": 21})
+        self.assertEqual(self.fake.requests[-1]["cmd"], "library")
+        self.assertNotIn("lane", self.fake.requests[-1])
+
+
+# --------------------------------------------------------------------------- #
+#  The browser page's JawnPlay tab (P2, JAWNPLAY_PROTOCOL.md section 7.11)
+# --------------------------------------------------------------------------- #
+class PageTest(unittest.TestCase):
+    def script(self):
+        return re.search(r"<script>(.*)</script>", web_remote.PAGE, re.S).group(1)
+
+    def test_every_element_the_script_names_exists(self):
+        html = web_remote.PAGE.split("<script>", 1)[0]
+        ids = set(re.findall(r'(?<![\w-])id="([^"]+)"', html))
+        script = self.script()
+        used = (set(re.findall(r"\$\('([^']+)'\)", script))
+                | set(re.findall(r"getElementById\('([^']+)'\)", script)))
+        self.assertIn("jpseek", used)
+        self.assertEqual(sorted(used - ids), [])
+
+    def test_the_jawnplay_tab_waits_for_caps_jp(self):
+        self.assertIn('<button class="tab hidden" data-tab="jp" id="jptab">', web_remote.PAGE)
+        self.assertIn("caps=(m.caps && typeof m.caps==='object') ? m.caps : {}",
+                      web_remote.PAGE)
+
+    def test_nothing_in_the_jawnplay_panel_is_wired_to_pc_keys(self):
+        # At load the page wires every [data-k], [data-rk], [data-power] and
+        # .keys .key button to send a key press or a power action.
+        panel = re.search(r'<section class="panel" data-panel="jp".*?</section>',
+                          web_remote.PAGE, re.S).group(0)
+        for wired in ("data-k=", "data-rk=", "data-power=", "data-mod=", 'class="keys"'):
+            self.assertNotIn(wired, panel)
+
+    @unittest.skipUnless(shutil.which("node"), "node isn't installed")
+    def test_the_page_script_parses(self):
+        with tempfile.TemporaryDirectory(prefix="jr-page-") as d:
+            path = os.path.join(d, "page.js")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(self.script())
+            r = subprocess.run(["node", "--check", path], capture_output=True,
+                               text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_the_nav_and_toolbars_sit_in_the_sticky_bar(self):
+        # .panel is the scroller: anything that has to stay reachable over a
+        # long list lives in the sticky bar, not in the list's own view.
+        panel = re.search(r'<section class="panel" data-panel="jp".*?</section>',
+                          web_remote.PAGE, re.S).group(0)
+        bar = re.search(r'<div class="jphead hidden" id="jpnav">(.*?)\n      </div>\n',
+                        panel, re.S).group(1)
+        for el in ("jpnavnow", "jpnavlib", "jpq", "jpref", "jpepback"):
+            self.assertIn(f'id="{el}"', bar)
+        # top:-12px cancels .panel's 12px padding, which sticky stops at
+        self.assertRegex(web_remote.PAGE, r"\.jphead\{position:sticky;top:-12px;")
+        self.assertRegex(web_remote.PAGE, r"\.panel\{[^}]*padding:12px;")
+
+
+class _PageTree(html.parser.HTMLParser):
+    """PAGE's markup as a JSON-able tree, for the node harness's tiny DOM."""
+    VOID = {"input", "br", "meta", "img", "link", "hr"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.root = {"tag": "#root", "attrs": {}, "children": [], "text": ""}
+        self.stack = [self.root]
+
+    def handle_starttag(self, tag, attrs):
+        node = {"tag": tag, "attrs": {k: v or "" for k, v in attrs},
+                "children": [], "text": ""}
+        self.stack[-1]["children"].append(node)
+        if tag not in self.VOID:
+            self.stack.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in self.VOID:
+            self.stack.pop()
+
+    def handle_endtag(self, tag):
+        for i in range(len(self.stack) - 1, 0, -1):
+            if self.stack[i]["tag"] == tag:
+                del self.stack[i:]
+                return
+
+    def handle_data(self, data):
+        if self.stack[-1]["tag"] not in ("script", "style"):
+            self.stack[-1]["text"] += data
+
+
+# Runs PAGE's script in node against a tiny DOM built from its markup, with
+# fake timers (Date.now included), a fake socket answered by a fake PC, and a
+# fake session history. A scenario is a function body given `h`; it returns
+# something JSON-able. Startup connects with a saved PIN and opens the
+# JawnPlay tab.
+_PAGE_HARNESS = r"""
+'use strict';
+const fs = require('fs'), vm = require('vm');
+const [treePath, pagePath, scenPath] = process.argv.slice(2);
+
+let clock = 1.7e12, tseq = 0;
+const timers = new Map();
+function setT(fn, ms, rep) {
+  const id = ++tseq, d = Math.max(0, +ms || 0);
+  timers.set(id, {at: clock + d, fn, rep: rep ? Math.max(1, d) : 0}); return id; }
+function clearT(id) { timers.delete(id); }
+function advance(ms) {
+  const end = clock + ms;
+  for (;;) {
+    let bid = null, bt = null;
+    for (const [id, t] of timers) if (t.at <= end && (bt === null || t.at < bt.at)) { bid = id; bt = t; }
+    if (bt === null) break;
+    clock = Math.max(clock, bt.at);
+    if (bt.rep) bt.at += bt.rep; else timers.delete(bid);
+    bt.fn();
+  }
+  clock = end; }
+class FakeDate extends Date { static now() { return clock; } }
+
+const camel = s => s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+function parseC(s) {
+  const r = {tag: null, id: null, cls: [], attrs: []};
+  const re = /([a-zA-Z][\w-]*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:=["']?([^\]"']*)["']?)?\]/g;
+  let m;
+  while ((m = re.exec(s))) {
+    if (m[1]) r.tag = m[1].toUpperCase(); else if (m[2]) r.id = m[2];
+    else if (m[3]) r.cls.push(m[3]); else r.attrs.push([m[4], m[5]]); }
+  return r; }
+function matchC(el, c) {
+  if (el.nodeType !== 1) return false;
+  if (c.tag && el.tagName !== c.tag) return false;
+  if (c.id && el.id !== c.id) return false;
+  for (const k of c.cls) if (!el.cls.has(k)) return false;
+  for (const [a, v] of c.attrs) { const g = el.getAttribute(a);
+    if (g === null || (v !== undefined && g !== v)) return false; }
+  return true; }
+function matches(el, sel) {
+  const parts = sel.trim().split(/\s+/).map(parseC);
+  if (!matchC(el, parts[parts.length - 1])) return false;
+  let i = parts.length - 2;
+  for (let n = el.parentNode; i >= 0 && n && n.nodeType === 1; n = n.parentNode) if (matchC(n, parts[i])) i--;
+  return i < 0; }
+function fire(target, type, extra) {
+  const ev = Object.assign({type, target, defaultPrevented: false, stopped: false,
+    preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }}, extra || {});
+  for (let n = target; n && !ev.stopped; n = n.parentNode) {
+    ev.currentTarget = n;
+    if (typeof n['on' + type] === 'function') n['on' + type].call(n, ev);
+    for (const f of (n.ls[type] || []).slice()) f.call(n, ev); }
+  return ev; }
+class El {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase(); this.nodeType = 1; this.children = []; this.parentNode = null;
+    this.attrs = {}; this.dataset = {}; this.style = {}; this.ls = {}; this.cls = new Set(); this.txt = '';
+    this.value = ''; this.id = ''; this.disabled = false; this.scrollTop = 0;
+    this.clientWidth = 375; this.clientHeight = 600; }
+  setAttribute(k, v) { v = String(v);
+    if (k === 'class') this.className = v; else if (k === 'id') this.id = v;
+    else if (k.startsWith('data-')) this.dataset[camel(k.slice(5))] = v;
+    else { this.attrs[k] = v; if (k === 'value') this.value = v; } }
+  getAttribute(k) {
+    if (k === 'class') return this.className;
+    if (k === 'id') return this.id || null;
+    if (k.startsWith('data-')) { const v = this.dataset[camel(k.slice(5))]; return v === undefined ? null : v; }
+    return k in this.attrs ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  get className() { return [...this.cls].join(' '); }
+  set className(v) { this.cls = new Set(String(v).split(/\s+/).filter(Boolean)); }
+  get classList() { const s = this.cls; return {
+    add: (...c) => c.forEach(x => s.add(x)), remove: (...c) => c.forEach(x => s.delete(x)),
+    contains: c => s.has(c),
+    toggle: (c, f) => { if (f === undefined) f = !s.has(c); if (f) s.add(c); else s.delete(c); return !!f; } }; }
+  get textContent() { return this.txt + this.children.map(c => c.textContent).join(''); }
+  set textContent(v) { for (const c of this.children) c.parentNode = null; this.children = []; this.txt = String(v); }
+  set innerHTML(v) { this.textContent = ''; }
+  appendChild(c) {
+    if (c.frag) { for (const x of c.children.slice()) this.appendChild(x); return c; }
+    if (c.parentNode) c.parentNode.removeChild(c);
+    c.parentNode = this; this.children.push(c); return c; }
+  removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parentNode = null; return c; }
+  remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+  contains(o) { for (let n = o; n; n = n.parentNode) if (n === this) return true; return false; }
+  closest(sel) { for (let n = this; n && n.nodeType === 1; n = n.parentNode) if (matches(n, sel)) return n; return null; }
+  querySelectorAll(sel) { const out = [];
+    const walk = n => { for (const c of n.children) { if (matches(c, sel)) out.push(c); walk(c); } };
+    walk(this); return out; }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  addEventListener(t, f) { (this.ls[t] = this.ls[t] || []).push(f); }
+  removeEventListener(t, f) { const a = this.ls[t] || [], i = a.indexOf(f); if (i >= 0) a.splice(i, 1); }
+  click() { fire(this, 'click'); }
+  focus() { doc.activeElement = this; }
+  blur() { if (doc.activeElement === this) doc.activeElement = null; }
+  getBoundingClientRect() { return {top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0}; }
+  scrollIntoView() { this.revealed = (this.revealed || 0) + 1; }
+  setPointerCapture() {} releasePointerCapture() {} select() {} setSelectionRange() {}
+}
+const win = new El('#window'); win.nodeType = 0;
+const doc = new El('#document'); doc.nodeType = 9; doc.parentNode = win;
+doc.hidden = false; doc.visibilityState = 'visible'; doc.activeElement = null;
+doc.getElementById = id => { const walk = n => { for (const c of n.children) {
+  if (c.id === id) return c; const r = walk(c); if (r) return r; } return null; }; return walk(doc); };
+doc.createElement = t => new El(t);
+doc.createDocumentFragment = () => { const f = new El('#fragment'); f.frag = true; f.nodeType = 11; return f; };
+function build(node) { const el = new El(node.tag);
+  for (const [k, v] of Object.entries(node.attrs)) el.setAttribute(k, v);
+  el.txt = node.text || ''; for (const c of node.children) el.appendChild(build(c)); return el; }
+for (const c of JSON.parse(fs.readFileSync(treePath, 'utf8')).children) doc.appendChild(build(c));
+
+const clone = s => s == null ? null : JSON.parse(JSON.stringify(s));
+const hist = {entries: [{state: null}], index: 0, left: false,
+  get state() { return this.entries[this.index].state; },
+  pushState(s) { this.entries.splice(this.index + 1); this.entries.push({state: clone(s)}); this.index++; },
+  replaceState(s) { this.entries[this.index] = {state: clone(s)}; },
+  go(n) { setT(() => { const i = this.index + n;
+    if (i < 0) { this.left = true; return; }                       // Back off the page
+    const j = Math.min(i, this.entries.length - 1); if (j === this.index) return;
+    this.index = j; fire(win, 'popstate', {state: this.state}); }, 0); },
+  back() { this.go(-1); }};
+
+const sent = []; let sock = null;
+const PC = {op: 0, state: {st: 'idle', lib_rev: 'r1', ver: '1.0'}, episodes: {},
+  library: {rev: 'r1', total: 2, offset: 0, next_offset: null, sort: 'Recently added', items: [
+    {k: 'c_0000000000000001', kind: 'show', title: 'Severance', sub: '2 seasons · Resume S02E04',
+     st: 'ready', eps: 19, watched: 12, prog: true, play: 'Resume S02E04', over: 'Start S02E04 over'},
+    {k: 'c_0000000000000002', kind: 'movie', title: 'Dune (2021)', sub: '2.1 GB · Resume 1:02:03',
+     st: 'ready', eps: 1, watched: 0, prog: true, play: 'Resume 1:02:03', over: 'Start over'}]}};
+PC.episodes.c_0000000000000001 = {k: 'c_0000000000000001', rev: 'e1', kind: 'show', title: 'Severance',
+  sub: '2 seasons · Resume S02E04', play: {k: 'e_00000000000000a2', text: 'Resume S02E04', over: 'Start S02E04 over'},
+  seasons: [{label: 'Season 2', st: 'ready', eps: [
+    {k: 'e_00000000000000a1', ref: 'S02E03', label: 'S02E03 · Defiant Jazz', ready: true, watched: true},
+    {k: 'e_00000000000000a2', ref: 'S02E04', label: 'S02E04 · Woe’s Hollow', ready: true, resume: 2280000}]}]};
+const STARTS = ['play_item', 'play_ep', 'start_over', 'next', 'prev', 'play_continue', 'upnext_play'];
+function deliver(m) { const s = sock;
+  setT(() => { if (s === sock && s.onmessage) s.onmessage({data: JSON.stringify(m)}); }, 0); }
+function pc(m) {
+  if (m.t === 'hello') return deliver({t: 'welcome', ok: true, server: 'PC', caps: {jp: 1}});
+  if (m.t === 'ping') return deliver({t: 'pong'});
+  if (m.t !== 'jp') return;
+  const r = {t: 'jp', cmd: m.cmd, id: m.id, ok: true};
+  if (m.cmd === 'library') Object.assign(r, clone(PC.library));
+  else if (m.cmd === 'episodes') Object.assign(r, clone(PC.episodes[m.k]));
+  else if (STARTS.includes(m.cmd)) Object.assign(r, {queued: true, op: ++PC.op});
+  else if (m.cmd === 'present') r.front = true;
+  r.state = clone(PC.state);
+  deliver(r); }
+class FakeWS {
+  constructor() { this.readyState = 0; sock = this;
+    setT(() => { this.readyState = 1; if (this.onopen) this.onopen(); }, 0); }
+  send(s) { const m = JSON.parse(s); sent.push(m); pc(m); }
+  close() { this.readyState = 3; } }
+
+const store = {jr_pin: '1234'};
+const ctx = {document: doc, history: hist, console, Intl, Date: FakeDate,
+  location: {protocol: 'http:', host: '127.0.0.1:9', hash: '', pathname: '/', search: ''},
+  localStorage: {getItem: k => (k in store ? store[k] : null),
+                 setItem: (k, v) => { store[k] = String(v); }, removeItem: k => { delete store[k]; }},
+  WebSocket: FakeWS, setTimeout: setT, clearTimeout: clearT,
+  setInterval: (f, ms) => setT(f, ms, true), clearInterval: clearT, confirm: () => true,
+  addEventListener: (t, f) => win.addEventListener(t, f),
+  removeEventListener: (t, f) => win.removeEventListener(t, f)};
+ctx.window = ctx;
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(pagePath, 'utf8'), ctx, {filename: 'page.js'});
+
+const h = {PC, hist, sent, advance, $: id => doc.getElementById(id),
+  tap(el) { if (!el) throw new Error('tap: no such element');
+    fire(el, 'pointerdown'); fire(el, 'pointerup'); fire(el, 'click'); advance(0); },
+  back() { hist.back(); advance(0); },
+  cmds() { return sent.filter(m => m.t === 'jp' && m.cmd !== 'state').map(m => m.cmd); },
+  frames(cmd) { return sent.filter(m => m.t === 'jp' && m.cmd === cmd); },
+  shown(el) { for (let n = el; n && n.nodeType === 1; n = n.parentNode) if (n.cls.has('hidden')) return false; return true; },
+  view() { return ['jpnow', 'jplib', 'jpeps'].filter(id => h.shown(h.$(id))).join(); },
+  row(id) { return doc.querySelectorAll('.jprow').find(r => r.dataset.id === id) || null; },
+  link(id) { const r = h.row(id); return r && r.querySelector('.jplink'); }};
+advance(0);                           // open, hello, welcome
+h.tap(h.$('jptab'));                  // the JawnPlay tab: first poll answered
+const out = new Function('h', fs.readFileSync(scenPath, 'utf8'))(h);
+process.stdout.write(JSON.stringify(out === undefined ? null : out));
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node isn't installed")
+class PageBehaviourTest(unittest.TestCase):
+    """The browser tab's JawnPlay views, driven by taps (_PAGE_HARNESS)."""
+    SHOW, MOVIE = "c_0000000000000001", "c_0000000000000002"
+    EP_DONE, EP_RESUME = "e_00000000000000a1", "e_00000000000000a2"
+
+    def drive(self, scenario):
+        tree = _PageTree()
+        tree.feed(web_remote.PAGE)
+        script = re.search(r"<script>(.*)</script>", web_remote.PAGE, re.S).group(1)
+        with tempfile.TemporaryDirectory(prefix="jr-page-") as d:
+            paths = []
+            for name, text in (("tree.json", json.dumps(tree.root)), ("page.js", script),
+                               ("scenario.js", scenario), ("harness.js", _PAGE_HARNESS)):
+                paths.append(os.path.join(d, name))
+                with open(paths[-1], "w", encoding="utf-8") as f:
+                    f.write(text)
+            r = subprocess.run(["node", paths[3], *paths[:3]], capture_output=True,
+                               text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_the_harness_reaches_now_playing(self):
+        self.assertEqual(self.drive("return [h.view(), h.cmds()];"), ["jpnow", []])
+
+    def test_start_over_in_the_library_takes_a_second_tap(self):
+        out = self.drive("""
+            h.tap(h.$('jpnavlib'));
+            const r = {view: h.view()};
+            h.tap(h.link('%s'));
+            r.one = {cmds: h.cmds(), link: h.link('%s').textContent, line: h.$('jpline').textContent,
+                     view: h.view()};
+            h.advance(1500);                  // polls go on; still armed
+            h.tap(h.link('%s'));
+            r.two = {sent: h.frames('start_over').map(m => m.k), view: h.view()};
+            return r;
+        """ % (self.MOVIE, self.MOVIE, self.MOVIE))
+        self.assertEqual(out["view"], "jplib")
+        self.assertEqual(out["one"]["cmds"], ["library"])          # nothing started
+        self.assertEqual(out["one"]["link"], "Tap again")
+        self.assertIn("Tap again", out["one"]["line"])
+        self.assertEqual(out["one"]["view"], "jplib")
+        self.assertEqual(out["two"], {"sent": [self.MOVIE], "view": "jpnow"})
+
+    def test_an_armed_start_over_lapses(self):
+        out = self.drive("""
+            h.tap(h.$('jpnavlib'));
+            h.tap(h.link('%s'));
+            h.advance(4100);
+            const r = {link: h.link('%s').textContent};
+            h.tap(h.link('%s'));              // arms again, sends nothing
+            r.cmds = h.cmds();
+            return r;
+        """ % (self.MOVIE, self.MOVIE, self.MOVIE))
+        self.assertEqual(out, {"link": "Start over", "cmds": ["library"]})
+
+    def test_a_row_tap_disarms_and_plays_and_never_starts_over(self):
+        out = self.drive("""
+            h.tap(h.$('jpnavlib'));
+            h.tap(h.link('%s'));              // the film's Start over: armed
+            h.tap(h.row('%s'));               // the show: its episodes
+            const r = {view: h.view()};
+            h.tap(h.link('%s'));              // the episode's own Start over: armed
+            r.armed = h.link('%s').textContent;
+            h.tap(h.row('%s').querySelector('.jpmain'));     // the row itself resumes
+            r.cmds = h.cmds();
+            r.play = h.frames('play_ep').map(m => m.k);
+            return r;
+        """ % (self.MOVIE, self.SHOW, self.EP_RESUME, self.EP_RESUME, self.EP_RESUME))
+        self.assertEqual(out["view"], "jpeps")
+        self.assertEqual(out["armed"], "Tap again")
+        self.assertEqual(out["cmds"], ["library", "episodes", "play_ep"])
+        self.assertEqual(out["play"], [self.EP_RESUME])
+
+    def test_start_over_on_an_episode_takes_a_second_tap(self):
+        out = self.drive("""
+            h.tap(h.$('jpnavlib'));
+            h.tap(h.row('%s'));
+            h.tap(h.link('%s'));
+            const r = {one: h.frames('start_over').length};
+            h.tap(h.link('%s'));
+            r.two = h.frames('start_over').map(m => m.k);
+            r.done = h.link('%s');            // only rows with a resume point have one
+            return r;
+        """ % (self.SHOW, self.EP_RESUME, self.EP_RESUME, self.EP_DONE))
+        self.assertEqual(out, {"one": 0, "two": [self.EP_RESUME], "done": None})
+
+    def test_back_goes_up_a_view_instead_of_leaving_the_page(self):
+        out = self.drive("""
+            const r = {};
+            h.tap(h.$('jpnavlib')); h.tap(h.row('%s'));
+            r.deep = [h.view(), h.hist.index];
+            h.back(); r.up1 = [h.view(), h.hist.index];
+            h.back(); r.up2 = [h.view(), h.hist.index, h.hist.left];
+            h.tap(h.$('jpnavlib')); h.tap(h.row('%s'));
+            h.tap(h.$('jpepback')); r.link = [h.view(), h.hist.index];
+            h.tap(h.$('jpnavnow')); r.nav = [h.view(), h.hist.index];
+            return r;
+        """ % (self.SHOW, self.SHOW))
+        self.assertEqual(out["deep"], ["jpeps", 2])
+        self.assertEqual(out["up1"], ["jplib", 1])
+        self.assertEqual(out["up2"], ["jpnow", 0, False])     # still on the page
+        self.assertEqual(out["link"], ["jplib", 1])
+        self.assertEqual(out["nav"], ["jpnow", 0])
+
+    def test_another_tab_takes_the_back_entries_and_brings_them_back(self):
+        out = self.drive("""
+            h.tap(h.$('jpnavlib'));
+            const media = h.$('jptab').parentNode.querySelector('[data-tab=media]');
+            h.tap(media);
+            const r = {away: h.hist.index};
+            h.tap(h.$('jptab'));
+            r.back = [h.view(), h.hist.index];
+            h.back(); r.up = [h.view(), h.hist.index];
+            return r;
+        """)
+        self.assertEqual(out, {"away": 0, "back": ["jplib", 1], "up": ["jpnow", 0]})
+
+    def test_each_toolbar_shows_in_its_own_view_only(self):
+        out = self.drive("""
+            const bars = () => ['jpnav', 'jplibtools', 'jpepnav'].filter(id => h.shown(h.$(id))).join();
+            const r = [bars()];
+            h.tap(h.$('jpnavlib')); r.push(bars());
+            h.tap(h.row('%s')); r.push(bars());
+            return r;
+        """ % self.SHOW)
+        self.assertEqual(out, ["jpnav", "jpnav,jplibtools", "jpnav,jpepnav"])
 
 
 if __name__ == "__main__":

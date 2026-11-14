@@ -2,25 +2,30 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../app_scope.dart';
 import '../services/hardware_volume.dart';
 import '../services/jawnplay.dart';
 import '../services/remote_client.dart';
 import '../widgets/hold_repeat_button.dart';
+import 'jawnplay_library_screen.dart';
+import 'jawnplay_widgets.dart';
 
-const Color _accent = Color(0xFF4F8CFF);
-const Color _card = Color(0xFF161C24);
-const Color _amber = Color(0xFFE8A33D);
+const Color _accent = jpAccent;
+const Color _card = jpCard;
 
 /// Now-playing remote for JawnPlay on the PC: what's on, a seek bar, episode
 /// skip, the player's own volume (the phone's rocker too), subtitles/audio,
 /// fullscreen, Skip intro, Up next and Continue watching. It talks to JawnPlay
 /// itself through the PC's server, so it works whatever has focus on the PC
-/// (unlike the Media panel's media keys).
+/// (unlike the Media panel's media keys). What the phone starts or resumes
+/// brings JawnPlay to the front on the PC (the Settings switch), and Show on
+/// TV does that on demand. Its Library opens JawnPlay's library to pick from.
 class JawnPlayScreen extends StatefulWidget {
   final RemoteClient client;
 
-  /// For an owner that outlives this screen (and tests): started and stopped
-  /// here but not disposed. Without one the screen makes its own.
+  /// For an owner that outlives this screen (RemoteScreen, and tests):
+  /// polled while this shows but not disposed. Without one the screen makes
+  /// its own, following the app's "Bring JawnPlay to the front" setting.
   final JawnPlayController? controller;
 
   const JawnPlayScreen({super.key, required this.client, this.controller});
@@ -29,10 +34,10 @@ class JawnPlayScreen extends StatefulWidget {
   State<JawnPlayScreen> createState() => _JawnPlayScreenState();
 }
 
-class _JawnPlayScreenState extends State<JawnPlayScreen>
-    with WidgetsBindingObserver {
+class _JawnPlayScreenState extends State<JawnPlayScreen> {
   late final JawnPlayController _jp;
   late final bool _ownsJp;
+  late final JpPollDemand _demand;
   StreamSubscription<String>? _notices;
   VoidCallback? _releaseRocker;
   Timer? _ticker;
@@ -45,8 +50,17 @@ class _JawnPlayScreenState extends State<JawnPlayScreen>
   void initState() {
     super.initState();
     _ownsJp = widget.controller == null;
-    _jp = widget.controller ?? JawnPlayController(widget.client);
-    _jp.start();
+    // No dependency (initState can't take one): the setting is read each
+    // time it matters.
+    final settings =
+        context.getInheritedWidgetOfExactType<AppScope>()?.settings;
+    _jp = widget.controller ??
+        JawnPlayController(widget.client,
+            autoPresent:
+                settings == null ? null : () => settings.jawnPlayToFront);
+    // Polled every second while someone can see this (not in the
+    // background).
+    _demand = JpPollDemand(_jp, key: JawnPlayController.screenKey);
     _notices = _jp.notices.listen(_snack);
     // The rocker drives JawnPlay's volume while it answers, and the PC's
     // volume (RemoteScreen's handler) otherwise.
@@ -54,38 +68,33 @@ class _JawnPlayScreenState extends State<JawnPlayScreen>
     _ticker = Timer.periodic(const Duration(milliseconds: 250), (_) {
       if (_jp.status == JpStatus.ready && _jp.isPlaying) _tick.value++;
     });
-    WidgetsBinding.instance.addObserver(this);
-  }
-
-  // Poll only while someone can see this.
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _jp.start();
-    } else if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden) {
-      _jp.stop();
-    }
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     _ticker?.cancel();
     _releaseRocker?.call();
     _notices?.cancel();
-    _jp.stop();
+    _demand.dispose();
     if (_ownsJp) _jp.dispose();
     _tick.dispose();
     super.dispose();
   }
 
-  void _snack(String m) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(
-          SnackBar(content: Text(m), behavior: SnackBarBehavior.floating));
+  // Only while on top: the library over it shows its own.
+  void _snack(String m) => showJpNotice(this, m);
+
+  /// The library, or why not: a JawnPlay from before it can't list one.
+  void _openLibrary() {
+    if (!_jp.hasLibrary) {
+      _snack(JawnPlayController.noLibraryText);
+      return;
+    }
+    Navigator.of(context).push(MaterialPageRoute(
+      settings: const RouteSettings(name: JawnPlayLibraryScreen.routeName),
+      builder: (_) =>
+          JawnPlayLibraryScreen(client: widget.client, controller: _jp),
+    ));
   }
 
   /// Runs [action] with a tick of haptics (a longer buzz when the link is
@@ -119,6 +128,13 @@ class _JawnPlayScreenState extends State<JawnPlayScreen>
                   child: CircularProgressIndicator(
                       strokeWidth: 2, color: Colors.white38),
                 ),
+              // Pick something to watch: whenever JawnPlay answers.
+              if (_jp.status == JpStatus.ready)
+                IconButton(
+                  tooltip: 'Library',
+                  icon: const Icon(Icons.video_library_outlined),
+                  onPressed: _openLibrary,
+                ),
               Padding(
                 padding: const EdgeInsets.only(left: 14, right: 18),
                 child: _Dot(connected: client.isConnected),
@@ -131,18 +147,7 @@ class _JawnPlayScreenState extends State<JawnPlayScreen>
         child: ListenableBuilder(
           listenable: both,
           builder: (context, _) => Column(children: [
-            // Link down: say so up top (RemoteScreen's banner is hidden
-            // under this screen).
-            if (!client.isConnected)
-              _Banner(client.state == ConnState.connecting
-                  ? 'Reconnecting… taps won\'t reach the PC'
-                  : 'Disconnected from the PC')
-            else if (_jp.pcBusy)
-              const _Banner('The PC is busy. Waiting for JawnPlay…',
-                  spinner: true),
-            if (_jp.dialog != null)
-              _Banner('JawnPlay has a dialog open on the PC: ${_jp.dialog}',
-                  icon: Icons.web_asset),
+            JpTopBanners(client: client, jp: _jp),
             Expanded(child: _body()),
           ]),
         ),
@@ -151,76 +156,11 @@ class _JawnPlayScreenState extends State<JawnPlayScreen>
   }
 
   Widget _body() {
-    switch (_jp.status) {
-      case JpStatus.checking:
-        return const _Message(
-          icon: Icons.smart_display,
-          title: 'Connecting to JawnPlay…',
-          spinner: true,
-        );
-      case JpStatus.unsupported:
-        return const _Message(
-          icon: Icons.system_update_alt,
-          title: 'Update JawnRemote on your PC',
-          detail: 'The JawnRemote server on this PC is too old to control '
-              'JawnPlay. Install the latest version on the PC, then '
-              'reconnect.',
-        );
-      case JpStatus.notInstalled:
-        return _Message(
-          icon: Icons.smart_display,
-          title: 'JawnPlay isn\'t on this PC',
-          detail: 'JawnPlay is a free player for your movies and shows, and '
-              'this phone works as its remote. The button opens its download '
-              'page on the PC.',
-          actionLabel: 'Get JawnPlay',
-          onAction: () => _tap(_jp.getJawnPlay),
-        );
-      case JpStatus.notRunning:
-        return _Message(
-          icon: Icons.smart_display,
-          title: 'JawnPlay isn\'t open',
-          detail: 'Open it on the PC to control it from here.',
-          actionLabel: 'Open JawnPlay',
-          onAction: () => _tap(_jp.launch),
-        );
-      case JpStatus.old:
-        return const _Message(
-          icon: Icons.system_update_alt,
-          title: 'Update JawnPlay to use phone control',
-          detail: 'This JawnPlay is too old for the phone remote: update it '
-              'on the PC. Meanwhile the Media panel\'s play/pause and skip '
-              'buttons still reach it.',
-        );
-      case JpStatus.starting:
-        return _Message(
-          icon: Icons.smart_display,
-          title: 'Starting JawnPlay…',
-          detail: _jp.statusMsg == 'waiting_qbit'
-              ? 'Waiting for qBittorrent…'
-              : null,
-          spinner: true,
-        );
-      case JpStatus.attention:
-        return const _Message(
-          icon: Icons.desktop_windows_outlined,
-          title: 'JawnPlay needs you on the PC',
-          detail: 'It\'s showing a question or a setup window. Answer it on '
-              'the PC, then come back.',
-        );
-      case JpStatus.unavailable:
-        // No Open button: JawnPlay is already open, so that would only bring
-        // its window up. Polling carries on, so this clears by itself once
-        // JawnPlay restarts.
-        return const _Message(
-          icon: Icons.restart_alt,
-          title: 'Phone control isn\'t working in JawnPlay',
-          detail: 'Restart JawnPlay on the PC.',
-        );
-      case JpStatus.ready:
-        final s = _jp.state!;
-        return s.st == 'idle' ? _idle(s) : _player(s);
+    if (_jp.status != JpStatus.ready) {
+      return JpStatusView(jp: _jp, tap: _tap);
     }
+    final s = _jp.state!;
+    return s.st == 'idle' ? _idle(s) : _player(s);
   }
 
   // ---- nothing loaded ----
@@ -269,6 +209,28 @@ class _JawnPlayScreenState extends State<JawnPlayScreen>
                       style: const TextStyle(fontSize: 16)),
                 ),
               ),
+            ],
+            // Or pick something else from JawnPlay's library.
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(18)),
+                ),
+                onPressed: () => _tap(_openLibrary),
+                icon: const Icon(Icons.video_library_outlined),
+                label: const Text('Browse library'),
+              ),
+            ),
+            // Nothing on yet is when JawnPlay is most likely minimized: up
+            // on the TV, its library can be browsed with the touchpad.
+            if (_jp.canPresent) ...[
+              const SizedBox(height: 18),
+              _showOnTv(),
             ],
           ]),
         ),
@@ -516,9 +478,18 @@ class _JawnPlayScreenState extends State<JawnPlayScreen>
           selected: s.fs,
           onSelected: (_) => _tap(_jp.toggleFullscreen),
         ),
+        // Gone once this JawnPlay turns out to predate it.
+        if (_jp.canPresent) _showOnTv(),
       ],
     );
   }
+
+  Widget _showOnTv() => ActionChip(
+        avatar: const Icon(Icons.tv, size: 18),
+        label: const Text('Show on TV'),
+        tooltip: 'Bring JawnPlay to the front on the PC',
+        onPressed: () => _tap(_jp.showOnTv),
+      );
 }
 
 String _clock(int ms) {
@@ -715,94 +686,6 @@ class _PreparingCard extends StatelessWidget {
         ),
         TextButton(onPressed: onCancel, child: const Text('Cancel')),
       ]),
-    );
-  }
-}
-
-class _Banner extends StatelessWidget {
-  final String text;
-  final bool spinner;
-  final IconData? icon;
-  const _Banner(this.text, {this.spinner = false, this.icon});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      color: const Color(0xFF3A2E12),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-        if (spinner) ...[
-          const SizedBox(
-            width: 14,
-            height: 14,
-            child: CircularProgressIndicator(strokeWidth: 2, color: _amber),
-          ),
-          const SizedBox(width: 12),
-        ] else if (icon != null) ...[
-          Icon(icon, size: 16, color: _amber),
-          const SizedBox(width: 10),
-        ],
-        Flexible(
-          child: Text(text,
-              textAlign: TextAlign.center,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style:
-                  const TextStyle(color: _amber, fontWeight: FontWeight.w600)),
-        ),
-      ]),
-    );
-  }
-}
-
-class _Message extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String? detail;
-  final String? actionLabel;
-  final VoidCallback? onAction;
-  final bool spinner;
-  const _Message({
-    required this.icon,
-    required this.title,
-    this.detail,
-    this.actionLabel,
-    this.onAction,
-    this.spinner = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      // Scrolls rather than clipping the button in landscape.
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(32),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (spinner)
-            const Padding(
-              padding: EdgeInsets.only(bottom: 22),
-              child: CircularProgressIndicator(),
-            )
-          else
-            Icon(icon, size: 56, color: Colors.white38),
-          const SizedBox(height: 16),
-          Text(title,
-              textAlign: TextAlign.center,
-              style:
-                  const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-          if (detail != null) ...[
-            const SizedBox(height: 8),
-            Text(detail!,
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white54)),
-          ],
-          if (actionLabel != null) ...[
-            const SizedBox(height: 22),
-            FilledButton(onPressed: onAction, child: Text(actionLabel!)),
-          ],
-        ]),
-      ),
     );
   }
 }
