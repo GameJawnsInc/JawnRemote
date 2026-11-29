@@ -1050,7 +1050,7 @@ void main() {
   group('Media panel', () {
     late Settings settings;
     const desk = RemoteHost(name: 'Desk', ip: '10.0.0.5', pin: '1111');
-    // The JawnPlay row's cue while the transport buttons are routed.
+    // The panel's cue while the transport buttons are routed.
     const cue = 'Play, pause and skip control JawnPlay';
 
     Future<void> settle(WidgetTester tester) async {
@@ -1117,12 +1117,10 @@ void main() {
       await tapIcon(tester, Icons.volume_off);
       expect(client.keys, ['playpause', 'medianext', 'volumemute']);
       expect(find.text(cue), findsNothing);
-      expect(find.text('JawnPlay'), findsOneWidget);
 
-      // Playing: JawnPlay's own transport commands, and the row says so.
+      // Playing: JawnPlay's own transport commands, and the panel says so.
       await answer(tester, playing());
       await tester.pump();
-      expect(find.text('JawnPlay · Severance'), findsOneWidget);
       expect(find.text(cue), findsOneWidget);
       expect(find.bySemanticsLabel('JawnPlay play or pause'), findsOneWidget);
       // Volume and mute stay the PC's: no JawnPlay labels, and their keys go
@@ -1357,19 +1355,19 @@ void main() {
 
       // The JawnPlay screen keeps its own pace whatever the status.
       await answer(tester, playing());
-      await tester.tap(find.text('JawnPlay · Severance'));
+      await tester.tap(find.text('JawnPlay')); // the feature bar's button
       await settle(tester);
       await status('not_running');
       await tester.pump(const Duration(milliseconds: 1100));
       expect(sent('state'), hasLength(6));
     });
 
-    testWidgets('the JawnPlay row opens the remote on the same controller',
-        (tester) async {
+    testWidgets('the JawnPlay button opens the remote on the shared '
+        'controller', (tester) async {
       await openPanel(tester);
       await answer(tester, playing());
       await tester.pump();
-      await tester.tap(find.text('JawnPlay · Severance'));
+      await tester.tap(find.text('JawnPlay'));
       await settle(tester);
       expect(find.byType(JawnPlayScreen), findsOneWidget);
       // Already answering: no "Connecting…" for the shared controller.

@@ -391,12 +391,49 @@ void main() {
       expect(find.text('F1'), findsOneWidget);
     });
 
-    testWidgets('the Media panel opens the JawnPlay remote', (tester) async {
+    testWidgets('the feature bar sits along the bottom and stays put',
+        (tester) async {
+      tester.view.devicePixelRatio = 3;
+      tester.view.physicalSize = const Size(400 * 3, 860 * 3);
+      tester.view.padding = const FakeViewPadding(top: 24 * 3, bottom: 48 * 3);
+      addTearDown(tester.view.reset);
       await openRemote(tester);
       client.emit(ConnState.connected);
       await settle(tester);
-      expect(find.text('JawnPlay'), findsNothing); // the panel is closed
-      await tester.tap(find.text('Media'));
+      final media = find.text('Media');
+      final at = tester.getRect(media);
+      // To within a hair: the label turns bold (and rescales) while active.
+      void stays() {
+        final now = tester.getRect(media);
+        expect(now.top, moreOrLessEquals(at.top, epsilon: 0.5));
+        expect(now.left, moreOrLessEquals(at.left, epsilon: 0.5));
+      }
+
+      // Under the trackpad and the mouse buttons, clear of the nav bar.
+      expect(at.top, greaterThan(tester.getRect(find.byType(Trackpad)).bottom));
+      expect(at.top, greaterThan(tester.getRect(find.text('Left')).bottom));
+      expect(at.bottom, lessThan(860 - 48));
+      expect(at.bottom, greaterThan(860 - 48 - 72));
+      // Its panels open above it: it doesn't move under the thumb.
+      await tester.tap(media);
+      await settle(tester);
+      await tester.tap(find.text('Keyboard'));
+      await settle(tester);
+      stays();
+      expect(tester.getRect(find.byType(TextField)).bottom, lessThan(at.top));
+      expect(tester.getRect(find.byIcon(Icons.skip_next)).bottom,
+          lessThan(at.top));
+      await tester.tap(find.text('Keyboard'));
+      await tester.tap(media);
+      await settle(tester);
+      stays();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the JawnPlay button opens the JawnPlay remote',
+        (tester) async {
+      await openRemote(tester);
+      client.emit(ConnState.connected);
       await settle(tester);
       await tester.tap(find.text('JawnPlay'));
       await settle(tester);

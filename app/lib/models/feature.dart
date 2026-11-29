@@ -9,6 +9,7 @@ class FeatureDef {
 
 const List<FeatureDef> kFeatures = [
   FeatureDef('media', 'Media'),
+  FeatureDef('jawnplay', 'JawnPlay'),
   FeatureDef('keyboard', 'Keyboard'),
   FeatureDef('gamepad', 'Gamepad'),
   FeatureDef('apps', 'Apps'),

@@ -258,10 +258,12 @@ class _RemoteScreenState extends State<RemoteScreen> {
     client.power(action);
   }
 
-  /// The strip of feature controls under the app bar (only shown while
-  /// connected). Media/Keyboard toggle their bottom panels; Present opens the
-  /// presenter screen; Power opens the power menu.
-  Widget _featureBar(RemoteClient client) {
+  /// The strip of feature controls along the bottom of the screen, under the
+  /// panels, where a thumb reaches it one-handed (only shown while
+  /// connected). Media/Keyboard toggle their panels above it; JawnPlay,
+  /// Present and the rest open their screens; Power opens the power menu.
+  /// Its background runs on under the system nav bar.
+  Widget _featureBar(RemoteClient client, double inset) {
     // Keys must match models/feature.dart. Hidden ones are dropped here.
     final s = AppScope.of(context).settings;
     final cells = <Widget>[
@@ -272,6 +274,18 @@ class _RemoteScreenState extends State<RemoteScreen> {
             label: 'Media',
             active: _media,
             onTap: () => setState(() => _media = !_media),
+          ),
+        ),
+      if (s.isFeatureVisible('jawnplay'))
+        Expanded(
+          child: _FeatureCell(
+            icon: Icons.smart_display_outlined,
+            label: 'JawnPlay',
+            // The link's controller, shared with the Media panel: one poll,
+            // one library cache.
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) =>
+                    JawnPlayScreen(client: client, controller: _jp))),
           ),
         ),
       if (s.isFeatureVisible('keyboard'))
@@ -357,20 +371,21 @@ class _RemoteScreenState extends State<RemoteScreen> {
           ),
         ),
     ];
-    if (cells.isEmpty) return const SizedBox.shrink();
+    // Every button hidden: still clear the nav bar.
+    if (cells.isEmpty) return SizedBox(height: inset);
     return Material(
       color: const Color(0xFF161C24),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+        padding: EdgeInsets.fromLTRB(4, 4, 4, 4 + inset),
         child: Row(children: cells),
       ),
     );
   }
 
-  /// Media + mouse buttons + keyboard, below the trackpad. Capped and
-  /// scrollable so the column never overflows in landscape or when the soft
-  /// keyboard pushes the layout up. [avail] is the body height left over by
-  /// the app bar, system insets and the soft keyboard.
+  /// Media + mouse buttons + keyboard, between the trackpad and the feature
+  /// bar. Capped and scrollable so the column never overflows in landscape
+  /// or when the soft keyboard pushes the layout up. [avail] is the body
+  /// height left over by the app bar, the soft keyboard and the nav bar.
   Widget _bottomPanels(RemoteClient client, double avail, bool imeUp) {
     final s = AppScope.of(context).settings;
     // Minus the feature bar (~72); keeps roughly 45% for the trackpad.
@@ -444,9 +459,14 @@ class _RemoteScreenState extends State<RemoteScreen> {
               ),
             ],
           ),
-          // No bottom inset otherwise: the mouse buttons would sit under the
-          // system nav bar (edge-to-edge). The app bar already covers the top.
-          body: SafeArea(top: false, child: _body(client, scope)),
+          // No bottom inset otherwise: the buttons would sit under the system
+          // nav bar (edge-to-edge). The app bar already covers the top. The
+          // remote's feature bar clears the nav bar itself, so its colour
+          // runs on under it.
+          body: SafeArea(
+              top: false,
+              bottom: !_controlsUp(client),
+              child: _body(client, scope)),
         );
         final live = client.isConnected || client.isReconnecting;
         return PopScope(
@@ -457,6 +477,11 @@ class _RemoteScreenState extends State<RemoteScreen> {
       },
     );
   }
+
+  /// [_body] shows the remote's controls (and so the feature bar).
+  static bool _controlsUp(RemoteClient client) =>
+      client.state == ConnState.connected ||
+      (client.state == ConnState.connecting && client.isReconnecting);
 
   Widget _body(RemoteClient client, AppScope scope) {
     switch (client.state) {
@@ -540,16 +565,22 @@ class _RemoteScreenState extends State<RemoteScreen> {
     final imeUp = MediaQuery.viewInsetsOf(context).bottom > 0;
     // Sized from the real body height (after the soft keyboard and insets),
     // not the window, so the bottom panels can't squeeze out the trackpad.
-    return LayoutBuilder(
-      builder: (context, box) => Column(children: [
-        _featureBar(client),
+    // Everything that toggles sits above the feature bar, so the bar itself
+    // never moves under the thumb; a panel that opens takes its room from
+    // the trackpad.
+    return LayoutBuilder(builder: (context, box) {
+      // The nav bar: inside the feature bar's own padding (zero while the
+      // phone keyboard covers it).
+      final inset = MediaQuery.paddingOf(context).bottom;
+      return Column(children: [
         if (reconnecting) const _ReconnectBanner(),
         Expanded(
           child: Trackpad(client: client, settings: scope.settings),
         ),
-        _bottomPanels(client, box.maxHeight, imeUp),
-      ]),
-    );
+        _bottomPanels(client, box.maxHeight - inset, imeUp),
+        _featureBar(client, inset),
+      ]);
+    });
   }
 }
 
@@ -610,7 +641,7 @@ class _StatusDot extends StatelessWidget {
   }
 }
 
-/// One control in the feature bar under the app bar. Highlights when [active]
+/// One control in the feature bar along the bottom. Highlights when [active]
 /// (the Media/Keyboard toggles). Pass a null [onTap] when a parent handles the
 /// tap (e.g. the Power PopupMenuButton).
 class _FeatureCell extends StatelessWidget {
@@ -636,7 +667,7 @@ class _FeatureCell extends StatelessWidget {
         children: [
           Icon(icon, color: fg, size: 24),
           const SizedBox(height: 3),
-          // Nine cells share a phone's width: shrink a long label to fit
+          // Ten cells share a phone's width: shrink a long label to fit
           // rather than ellipsizing it ("Keyb…").
           FittedBox(
             fit: BoxFit.scaleDown,
@@ -702,7 +733,8 @@ class _MouseButtons extends StatelessWidget {
 /// and previous/next drive JawnPlay itself, and fall back to the key whenever
 /// JawnPlay can't take them. Volume and mute are always the PC's keys (the
 /// JawnPlay remote has JawnPlay's own). Volume up/down repeat while held.
-/// A row on top opens the JawnPlay remote (title, seek bar, library).
+/// While routed, a line on top says so; the JawnPlay remote itself (title,
+/// seek bar, library) has its own button in the feature bar.
 class _MediaBar extends StatefulWidget {
   final RemoteClient client;
   final JawnPlayController jp;
@@ -765,19 +797,13 @@ class _MediaBarState extends State<_MediaBar> {
       listenable: jp,
       builder: (context, _) {
         final routed = jp.routesMedia;
-        final title = jp.state?.title ?? '';
         return Container(
           color: const Color(0xFF0E1116),
           padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            // Slim on purpose: a tenth feature tile would narrow every other
-            // one.
-            _JawnPlayRow(
-              title: routed ? title : null,
-              onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) =>
-                      JawnPlayScreen(client: client, controller: jp))),
-            ),
+            // On top, so coming and going it moves the trackpad's edge,
+            // never the buttons (the panels are anchored to the bottom).
+            if (routed) const _JawnPlayCue(),
             // Transport
             Row(children: [
               _tap(Icons.skip_previous, 'mediaprev', jp.panelPrev,
@@ -827,60 +853,31 @@ class _MediaBarState extends State<_MediaBar> {
   }
 }
 
-/// "JawnPlay ›": the Media panel's way into the JawnPlay remote. While the
-/// panel's transport buttons drive JawnPlay it says so, with what's playing.
-class _JawnPlayRow extends StatelessWidget {
-  final VoidCallback onTap;
-
-  /// What JawnPlay plays while the panel routes to it; null otherwise.
-  final String? title;
-  const _JawnPlayRow({required this.onTap, this.title});
+/// The Media panel's one-line cue while its transport buttons drive
+/// JawnPlay. Only a cue: the JawnPlay button opens the remote.
+class _JawnPlayCue extends StatelessWidget {
+  const _JawnPlayCue();
 
   @override
   Widget build(BuildContext context) {
-    final routed = title != null;
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
-      child: Material(
-        color: routed ? const Color(0x334F8CFF) : const Color(0xFF161C24),
-        borderRadius: BorderRadius.circular(10),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Row(children: [
-              const Icon(Icons.smart_display,
-                  size: 18, color: Color(0xFF4F8CFF)),
-              const SizedBox(width: 10),
-              Expanded(
-                child: routed
-                    ? Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                              title!.isEmpty
-                                  ? 'JawnPlay'
-                                  : 'JawnPlay · $title',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  fontSize: 13, fontWeight: FontWeight.w600)),
-                          const Text('Play, pause and skip control JawnPlay',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                  fontSize: 11, color: Colors.white60)),
-                        ],
-                      )
-                    : const Text('JawnPlay',
-                        style: TextStyle(
-                            fontSize: 13, fontWeight: FontWeight.w600)),
-              ),
-              const Icon(Icons.chevron_right, size: 18, color: Colors.white38),
-            ]),
-          ),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: const Color(0x334F8CFF),
+          borderRadius: BorderRadius.circular(10),
         ),
+        child: const Row(children: [
+          Icon(Icons.smart_display, size: 16, color: Color(0xFF4F8CFF)),
+          SizedBox(width: 10),
+          Expanded(
+            child: Text('Play, pause and skip control JawnPlay',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+          ),
+        ]),
       ),
     );
   }

@@ -106,7 +106,7 @@ class SettingsScreen extends StatelessWidget {
             const Padding(
               padding: EdgeInsets.fromLTRB(20, 4, 20, 8),
               child: Text(
-                'Show only what you use — hidden buttons disappear from the bar above the trackpad.',
+                'Show only what you use — hidden buttons disappear from the bar along the bottom of the remote.',
                 style: TextStyle(color: Colors.white54, fontSize: 12),
               ),
             ),

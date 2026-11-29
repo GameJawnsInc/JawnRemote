@@ -225,7 +225,7 @@ Versioning: API 1 only ever gains things. `api` and `ver` ride in every snapshot
 
 ## Decisions for you (recommended default in bold)
 
-1. **Entry point:** a **"JawnPlay ›" row in the Media panel**, or a 10th feature tile. The nine-cell bar doesn't scroll, so a tile narrows every other cell.
+1. **Entry point:** a **"JawnPlay ›" row in the Media panel**, or a 10th feature tile. The nine-cell bar doesn't scroll, so a tile narrows every other cell. *Changed 2026-11-29 (app 1.15.2): JawnPlay has its own feature tile, the bar moved to the bottom of the remote for one-handed reach, and the Media panel keeps only a one-line cue while its transport is routed.*
 2. **Show the JawnPlay entry when JawnPlay isn't installed?** **Yes, with a "Get JawnPlay" card.** It doubles as promotion. Hiding it until JawnPlay has been seen is the alternative.
 3. **Always-on API or a toggle?** **Always on** (loopback + token + PIN). Optionally add "Allow control from JawnRemote" in JawnPlay's File menu (~30 LOC).
 4. **When the phone starts playback, should JawnPlay jump to the front and go fullscreen?** **Yes** (P1.5, implemented, with a phone setting to turn it off). Is an Alt-tap fallback acceptable if the clean foreground calls fail? Answered by the spike: **not needed**. A zero-length mouse move does the same job without a key, so the Alt-tap rung is off.

@@ -247,6 +247,13 @@ class _JawnPlayScreenState extends State<JawnPlayScreen> {
     final outgoing = s.preparing && _jp.st == 'ended';
     final top = <Widget>[
       _header(s),
+      const SizedBox(height: 8),
+      _SeekBar(jp: _jp, tick: _tick, enabled: !outgoing),
+      _transport(s, outgoing: outgoing),
+      // The cards that come and go sit under the transport, never above
+      // it: one turning up mid-tap (Skip intro while +10 is being tapped
+      // through to it) must not push the buttons down and put the seek bar
+      // under the thumb.
       if (s.preparing) ...[
         const SizedBox(height: 12),
         _PreparingCard(onCancel: () => _tap(_jp.cancelStream)),
@@ -273,9 +280,6 @@ class _JawnPlayScreenState extends State<JawnPlayScreen> {
           onCancel: () => _tap(_jp.upNextCancel),
         ),
       ],
-      const SizedBox(height: 8),
-      _SeekBar(jp: _jp, tick: _tick, enabled: !outgoing),
-      _transport(s, outgoing: outgoing),
     ];
     final bottom = <Widget>[
       _volume(),

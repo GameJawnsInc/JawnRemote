@@ -2210,6 +2210,39 @@ void main() {
       expect(cmds(), ['upnext_play', 'upnext_cancel']);
     });
 
+    testWidgets('Skip intro, Up next and Preparing turn up under the '
+        'transport, which stays put', (tester) async {
+      // A portrait phone: one column.
+      tester.view.devicePixelRatio = 3;
+      tester.view.physicalSize = const Size(400 * 3, 860 * 3);
+      addTearDown(tester.view.reset);
+      await openJp(tester);
+      await answer(tester, snap());
+      final fwd = find.byIcon(Icons.forward_10);
+      final seek = find.byType(Slider).first;
+      final fwdAt = tester.getRect(fwd);
+      final seekAt = tester.getRect(seek);
+
+      await tester.pump(const Duration(seconds: 1));
+      await answer(tester, snap({
+        'intro': true,
+        'preparing': true,
+        'upnext': {'label': 'S02E06 · Attila', 'left_ms': 8200},
+      }));
+      expect(tester.getRect(fwd), fwdAt);
+      expect(tester.getRect(seek), seekAt);
+      for (final card in ['Skip intro', 'Preparing stream…', 'UP NEXT']) {
+        expect(tester.getRect(find.text(card)).top, greaterThan(fwdAt.bottom),
+            reason: card);
+      }
+
+      // ... and gone again: still put.
+      await tester.pump(const Duration(seconds: 1));
+      await answer(tester, snap());
+      expect(find.text('Skip intro'), findsNothing);
+      expect(tester.getRect(fwd), fwdAt);
+    });
+
     testWidgets('chips, Skip intro and Preparing send their commands',
         (tester) async {
       await openJp(tester);
