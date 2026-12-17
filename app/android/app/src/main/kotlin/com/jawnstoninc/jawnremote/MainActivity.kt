@@ -273,6 +273,21 @@ class MainActivity : FlutterActivity(), GamepadsCompatibleActivity {
         padMotionHandler = handler
     }
 
+    // While the remote is up (the rocker is captured just then too), touches
+    // reach Flutter as the panel reports them instead of batched once a frame.
+    // Batching resamples each frame's position, guessing ahead of the last
+    // sample: when a finger stops, the guess runs a little past the stop and
+    // the next real sample pulls it back, a small cursor bounce on every stop.
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (intercept) {
+            val a = ev.actionMasked
+            if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_MOVE) {
+                window.decorView.requestUnbufferedDispatch(ev)
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     // The plugin's handlers return true (consume) only for controller input, so
     // everything else, including the volume rocker (onKeyDown), falls through to
     // super as usual.

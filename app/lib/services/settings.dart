@@ -12,6 +12,14 @@ class Settings extends ChangeNotifier {
   double scrollSpeed = 6.0; // wheel units per logical pixel
   bool naturalScroll = false; // false = drag down scrolls page down
   bool tapToClick = true;
+  // Tap, then touch again and hold still a moment: the left button stays
+  // down while that finger drags. Off: a second touch is always a move.
+  bool tapDrag = true;
+  // The PC places the cursor itself (servers with caps.mp), so Windows'
+  // "Enhance pointer precision" can't reshape small moves.
+  bool exactPointer = true;
+  // Ctrl / Shift / Alt / Win toggles over the mouse buttons, for clicks.
+  bool clickModifiers = true;
   bool keepScreenOn = true;
   // Phone-keyboard swipe typing, suggestions and autocorrect in the keyboard
   // panel. Off = raw key-by-key typing (Android then treats the field like a
@@ -33,6 +41,9 @@ class Settings extends ChangeNotifier {
     scrollSpeed = _p.getDouble('scrollSpeed') ?? 6.0;
     naturalScroll = _p.getBool('naturalScroll') ?? false;
     tapToClick = _p.getBool('tapToClick') ?? true;
+    tapDrag = _p.getBool('tapDrag') ?? true;
+    exactPointer = _p.getBool('exactPointer') ?? true;
+    clickModifiers = _p.getBool('clickModifiers') ?? true;
     keepScreenOn = _p.getBool('keepScreenOn') ?? true;
     keyboardSuggestions = _p.getBool('keyboardSuggestions') ?? true;
     jawnPlayToFront = _p.getBool('jawnPlayToFront') ?? true;
@@ -77,6 +88,24 @@ class Settings extends ChangeNotifier {
   Future<void> setTapToClick(bool v) async {
     tapToClick = v;
     await _p.setBool('tapToClick', v);
+    notifyListeners();
+  }
+
+  Future<void> setTapDrag(bool v) async {
+    tapDrag = v;
+    await _p.setBool('tapDrag', v);
+    notifyListeners();
+  }
+
+  Future<void> setExactPointer(bool v) async {
+    exactPointer = v;
+    await _p.setBool('exactPointer', v);
+    notifyListeners();
+  }
+
+  Future<void> setClickModifiers(bool v) async {
+    clickModifiers = v;
+    await _p.setBool('clickModifiers', v);
     notifyListeners();
   }
 

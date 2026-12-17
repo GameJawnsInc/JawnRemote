@@ -49,6 +49,33 @@ class SettingsScreen extends StatelessWidget {
               onChanged: s.setTapToClick,
             ),
             SwitchListTile(
+              title: const Text('Tap, then hold to drag'),
+              subtitle: const Text(
+                  'Tap, then touch again and hold still a moment: a buzz, and '
+                  'the left button stays down while you drag. Touching again '
+                  'and moving straight off is always just a move.'),
+              value: s.tapDrag,
+              onChanged: s.tapToClick ? s.setTapDrag : null,
+            ),
+            SwitchListTile(
+              title: const Text('Exact pointer'),
+              subtitle: const Text(
+                  'The PC cursor goes exactly as far as your finger says, '
+                  'without Windows\' pointer acceleration on top, so short '
+                  'moves are steady. Needs the latest PC server.'),
+              value: s.exactPointer,
+              onChanged: s.setExactPointer,
+            ),
+            SwitchListTile(
+              title: const Text('Ctrl / Shift / Alt / Win for clicks'),
+              subtitle: const Text(
+                  'A row over the mouse buttons. Tap one for the next click; '
+                  'double-tap or hold it to keep it down. Needs the latest PC '
+                  'server.'),
+              value: s.clickModifiers,
+              onChanged: s.setClickModifiers,
+            ),
+            SwitchListTile(
               title: const Text('Swipe typing & suggestions'),
               subtitle: const Text(
                   'Lets your phone keyboard glide type, suggest and autocorrect '

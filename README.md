@@ -135,7 +135,9 @@ Client → server (selected):
 ```jsonc
 {"t":"hello","pin":"0957","name":"Pixel 7"}   // first message; auth
 {"t":"m","x":12,"y":-3}                        // relative mouse move
+{"t":"m","x":1.25,"y":-0.5,"p":1}              // exact move, logical px (caps.mp)
 {"t":"click","b":"left"}                       // b: left|right|middle
+{"t":"kd","k":"shift"}  {"t":"ku","k":"shift"} // hold / release ctrl|shift|alt|win (caps.hold)
 {"t":"scroll","y":-120}                        // wheel units (120 = one notch)
 {"t":"text","s":"hello"}                       // type unicode text
 {"t":"key","k":"enter","m":["ctrl"]}           // named key + modifiers
@@ -153,7 +155,7 @@ Client → server (selected):
 ```
 Server → client:
 ```jsonc
-{"t":"welcome","ok":true,"server":"JawnPC","caps":{"jp":1,"launch":1}}  // or ok:false, err:"bad_pin"
+{"t":"welcome","ok":true,"server":"JawnPC","caps":{"jp":1,"launch":1,"mp":1,"hold":1}}  // or ok:false, err:"bad_pin"
 {"t":"launched","id":7,"state":"waiting"}      // how a launch with an id went (see below)
 {"t":"clip","s":"..."}                         // clipboard contents
 {"t":"displays","list":[{"index":0,"w":1920,"h":1080,"primary":true}, ...]}
@@ -194,6 +196,19 @@ or empty target), `already` (the same target is still starting from an earlier t
 nothing new started), `busy` (too many launches still starting; nothing started),
 or `waiting` — not final: still running after ~2 s, most likely a prompt on the PC.
 Each id gets exactly one final state, and at most one `waiting` before it.
+
+`caps.mp` means `"p":1` on an `m` frame moves the cursor exactly `x`, `y` logical
+pixels (1/96 inch at the monitor's scale; fractions add up across frames) by placing it
+with absolute input, so Windows' pointer speed and "Enhance pointer precision" don't
+apply. Edges stop it like a mouse. While the cursor is hidden (a game's mouse-look,
+pointer lock) the same frame is a relative move instead, since those read raw counts.
+Without `p`, `m` is a relative move in mouse counts, as before.
+
+`caps.hold` means `kd` presses one of `ctrl`, `shift`, `alt`, `win` and keeps it down
+until `ku` (other names are ignored), for Shift+click, Ctrl+click, Ctrl+scroll and
+modified drags. The server lets go of whatever a connection still holds when it drops.
+Releasing Alt or Win taps an unassigned key first, so it doesn't open the menu bar or
+Start; `key` frames leave a held modifier down.
 
 UDP discovery: client broadcasts `{"t":"discover","app":"JawnRemote"}` to port 8770;
 the server replies with its name and address.

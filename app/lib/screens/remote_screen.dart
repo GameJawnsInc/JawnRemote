@@ -1,8 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../app_scope.dart';
 import '../models/host.dart';
+import '../services/click_modifiers.dart';
 import '../services/file_transfer.dart';
 import '../services/jawnplay.dart';
 import '../services/remote_client.dart';
@@ -46,6 +48,13 @@ class _RemoteScreenState extends State<RemoteScreen> {
   JawnPlayController? _jp;
   StreamSubscription<String>? _panelNotices;
 
+  // Ctrl / Shift / Alt / Win for clicks, shared by the trackpad and the
+  // mouse buttons.
+  ClickModifiers? _mods;
+  // Backgrounded: let go of held modifiers rather than leave them down on the
+  // PC while nobody can see them lit.
+  late final AppLifecycleListener _lifecycle;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -58,6 +67,8 @@ class _RemoteScreenState extends State<RemoteScreen> {
       _jp = JawnPlayController(scope.client,
           autoPresent: () => settings.jawnPlayToFront);
       _panelNotices = _jp!.panelNotices.listen(_onPanelNotice);
+      _mods?.dispose();
+      _mods = ClickModifiers(scope.client);
     }
     if (!identical(_ft, scope.fileTransfer)) {
       _ft?.removeListener(_onFiles);
@@ -100,6 +111,7 @@ class _RemoteScreenState extends State<RemoteScreen> {
   void initState() {
     super.initState();
     _live++;
+    _lifecycle = AppLifecycleListener(onHide: () => _mods?.releaseAll());
     // Hardware volume rocker -> PC volume (forwarded only while connected).
     _hwVolume.onVolume =
         (dir) => _client?.key(dir == 'up' ? 'volumeup' : 'volumedown');
@@ -124,6 +136,8 @@ class _RemoteScreenState extends State<RemoteScreen> {
 
   @override
   void dispose() {
+    _lifecycle.dispose();
+    _mods?.dispose(); // lets go of held modifiers while the link is still up
     _panelNotices?.cancel();
     _jp?.dispose();
     _ft?.removeListener(_onFiles);
@@ -403,7 +417,11 @@ class _RemoteScreenState extends State<RemoteScreen> {
             // toggle left to close it.
             if (_media && s.isFeatureVisible('media'))
               _MediaBar(client: client, jp: _jp!),
-            _MouseButtons(client: client),
+            _MouseButtons(
+              client: client,
+              mods: _mods!,
+              showMods: s.clickModifiers && client.holdKeys,
+            ),
             if (_keyboard && s.isFeatureVisible('keyboard'))
               KeyboardBar(
                 client: client,
@@ -575,7 +593,8 @@ class _RemoteScreenState extends State<RemoteScreen> {
       return Column(children: [
         if (reconnecting) const _ReconnectBanner(),
         Expanded(
-          child: Trackpad(client: client, settings: scope.settings),
+          child: Trackpad(
+              client: client, settings: scope.settings, modifiers: _mods),
         ),
         _bottomPanels(client, box.maxHeight - inset, imeUp),
         _featureBar(client, inset),
@@ -698,10 +717,23 @@ class _FeatureCell extends StatelessWidget {
 
 class _MouseButtons extends StatelessWidget {
   final RemoteClient client;
-  const _MouseButtons({required this.client});
+  final ClickModifiers mods;
+
+  /// The Ctrl / Shift / Alt / Win row (the setting is on and the PC's server
+  /// can hold keys).
+  final bool showMods;
+  const _MouseButtons({
+    required this.client,
+    required this.mods,
+    required this.showMods,
+  });
 
   @override
   Widget build(BuildContext context) {
+    if (!showMods && mods.anyOn) {
+      // Hidden (turned off in Settings) with one lit: don't leave it held.
+      WidgetsBinding.instance.addPostFrameCallback((_) => mods.releaseAll());
+    }
     Widget b(String label, String btn, int flex) => Expanded(
           flex: flex,
           child: Padding(
@@ -709,7 +741,10 @@ class _MouseButtons extends StatelessWidget {
             child: SizedBox(
               height: 54,
               child: FilledButton.tonal(
-                onPressed: () => client.click(btn),
+                onPressed: () {
+                  client.click(btn);
+                  mods.afterClick();
+                },
                 child: Text(label),
               ),
             ),
@@ -718,11 +753,95 @@ class _MouseButtons extends StatelessWidget {
     return Container(
       color: const Color(0xFF0E1116),
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-      child: Row(children: [
-        b('Left', 'left', 3),
-        b('•', 'middle', 1),
-        b('Right', 'right', 3),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        if (showMods)
+          ListenableBuilder(
+            listenable: mods,
+            builder: (context, _) => Padding(
+              padding: const EdgeInsets.fromLTRB(1, 4, 1, 0),
+              child: Row(children: [
+                for (final m in ClickModifiers.order) _ModToggle(mods, m),
+              ]),
+            ),
+          ),
+        Row(children: [
+          b('Left', 'left', 3),
+          b('•', 'middle', 1),
+          b('Right', 'right', 3),
+        ]),
       ]),
+    );
+  }
+}
+
+/// One click modifier: tap = the next click, double-tap or long press =
+/// kept down (a lock shows), tap again = off.
+class _ModToggle extends StatelessWidget {
+  final ClickModifiers mods;
+  final String m;
+  const _ModToggle(this.mods, this.m);
+
+  @override
+  Widget build(BuildContext context) {
+    const accent = Color(0xFF4F8CFF);
+    final st = mods.of(m);
+    final label = ClickModifiers.labels[m]!;
+    final (bg, fg) = switch (st) {
+      ModLatch.off => (const Color(0xFF1A2029), Colors.white60),
+      ModLatch.once => (const Color(0x334F8CFF), accent),
+      ModLatch.locked => (accent, Colors.white),
+    };
+    return Expanded(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 3),
+        child: Semantics(
+          button: true,
+          toggled: st != ModLatch.off,
+          label: switch (st) {
+            ModLatch.off => '$label for the next click',
+            ModLatch.once => '$label on for the next click',
+            ModLatch.locked => '$label held down',
+          },
+          excludeSemantics: true,
+          child: Material(
+            color: bg,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8),
+              side: st == ModLatch.once
+                  ? const BorderSide(color: accent)
+                  : BorderSide.none,
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => mods.tap(m),
+              onLongPress: () {
+                HapticFeedback.selectionClick();
+                mods.lock(m);
+              },
+              child: SizedBox(
+                height: 34,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    if (st == ModLatch.locked) ...[
+                      Icon(Icons.lock, size: 13, color: fg),
+                      const SizedBox(width: 4),
+                    ],
+                    Text(label,
+                        style: TextStyle(
+                          color: fg,
+                          fontSize: 13,
+                          fontWeight: st == ModLatch.off
+                              ? FontWeight.normal
+                              : FontWeight.w600,
+                        )),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

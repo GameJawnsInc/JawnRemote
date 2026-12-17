@@ -67,7 +67,9 @@ LAUNCH_HOLD = 2.0
 # What this server can do beyond the base protocol, advertised in both welcome
 # messages (app and browser). "launch": a quick-launch frame that carries an id
 # is answered with "launched" frames (see _LaunchReplies).
-CAPS = {**jp.CAPS, "launch": 1}
+# launch: replies say how a launch went. mp: "m" with p=1 moves exactly
+# (logical pixels, no Windows acceleration). hold: kd/ku hold a modifier.
+CAPS = {**jp.CAPS, "launch": 1, "mp": 1, "hold": 1}
 
 _print_lock = threading.Lock()
 
@@ -325,15 +327,23 @@ class Handler(socketserver.StreamRequestHandler):
                 self.server.on_event("disconnected", self._who)
 
     def _release_held(self):
-        """Failsafe: let go of any mouse button this connection pressed and
-        never released (the link dropped mid-drag). A button another
-        connection has pressed since is left alone, so its drag isn't cut."""
+        """Failsafe: let go of any mouse button or modifier key this
+        connection pressed and never released (the link dropped mid-drag, or
+        with Shift held for a click). One another connection has pressed
+        since is left alone, so its drag isn't cut."""
         with self.server.btn_lock:
             for b, h in list(self.server.btn_holder.items()):
                 if h is self:
                     del self.server.btn_holder[b]
                     try:
                         inp.mouse_up(b)
+                    except Exception:
+                        pass
+            for k, h in list(self.server.key_holder.items()):
+                if h is self:
+                    del self.server.key_holder[k]
+                    try:
+                        inp.key_up(k)
                     except Exception:
                         pass
 
@@ -439,7 +449,10 @@ class Handler(socketserver.StreamRequestHandler):
 
     def do_input(self, t, msg):
         if t == "m":
-            inp.move(int(msg.get("x", 0)), int(msg.get("y", 0)))
+            if msg.get("p"):
+                inp.move_exact(float(msg.get("x", 0)), float(msg.get("y", 0)))
+            else:
+                inp.move(int(msg.get("x", 0)), int(msg.get("y", 0)))
         elif t in ("click", "down", "up"):
             b = msg.get("b", "left")
             b = b if b in ("left", "right", "middle") else "left"
@@ -455,6 +468,18 @@ class Handler(socketserver.StreamRequestHandler):
                 else:                   # a click leaves the button up too
                     inp.click(b)
                     self.server.btn_holder.pop(b, None)
+        elif t in ("kd", "ku"):
+            # A modifier held down across clicks (Shift+click). Tracked like
+            # the mouse buttons, so a dropped link lets go of it.
+            k = str(msg.get("k", "")).lower()
+            if k not in inp.HOLD_KEYS:
+                return
+            with self.server.btn_lock:
+                if t == "kd":
+                    inp.key_down(k)
+                    self.server.key_holder[k] = self
+                elif self.server.key_holder.pop(k, None) is not None:
+                    inp.key_up(k)
         elif t == "scroll":
             inp.scroll(dy=int(msg.get("y", 0)), dx=int(msg.get("x", 0)))
         elif t == "text":
@@ -785,6 +810,7 @@ def build_server(port=DEFAULT_PORT, host="0.0.0.0", pin="", require_auth=True,
     server.clients = []  # authed Handlers (most recent last) for GUI->phone push
     server.clients_lock = threading.Lock()
     server.btn_holder = {}  # mouse button -> Handler that pressed it (not yet up)
+    server.key_holder = {}  # held modifier (kd) -> Handler that pressed it
     server.btn_lock = threading.Lock()
     try:
         ips = get_lan_ips()

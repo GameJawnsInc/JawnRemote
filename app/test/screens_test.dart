@@ -9,6 +9,7 @@ import 'package:jawnremote/screens/connect_screen.dart';
 import 'package:jawnremote/screens/jawnplay_screen.dart';
 import 'package:jawnremote/screens/presentation_screen.dart';
 import 'package:jawnremote/screens/remote_screen.dart';
+import 'package:jawnremote/services/click_modifiers.dart';
 import 'package:jawnremote/services/discovery.dart';
 import 'package:jawnremote/services/file_transfer.dart';
 import 'package:jawnremote/services/remote_client.dart';
@@ -61,12 +62,42 @@ class FakeClient extends RemoteClient {
   @override
   void click([String b = 'left']) {
     sent.add('click:$b');
+    log.add('click:$b');
     super.click(b); // no socket: only bumps caretMoved
   }
   @override
   void scroll(int dy, [int dx = 0]) => sent.add('scroll:$dy,$dx');
+  // Pointer motion, apart from [sent]: 'm:dx,dy' relative, 'x:dx,dy' exact
+  // (exact ones also in [exact], unrounded). [log] has both, in order.
+  final List<String> moves = [];
+  final List<Offset> exact = [];
+  final List<String> log = [];
   @override
-  void move(int dx, int dy) {}
+  void move(int dx, int dy) {
+    moves.add('m:$dx,$dy');
+    log.add('m:$dx,$dy');
+  }
+
+  @override
+  void moveExact(double dx, double dy) {
+    final e = 'x:${dx.toStringAsFixed(2)},${dy.toStringAsFixed(2)}';
+    moves.add(e);
+    exact.add(Offset(dx, dy));
+    log.add(e);
+  }
+
+  @override
+  void mouseDown([String b = 'left']) {
+    sent.add('down:$b');
+    super.mouseDown(b);
+  }
+
+  @override
+  void mouseUp([String b = 'left']) => sent.add('up:$b');
+  @override
+  void keyDown(String k) => sent.add('kd:$k');
+  @override
+  void keyUp(String k) => sent.add('ku:$k');
 }
 
 class FakeDiscovery extends Discovery {
@@ -623,6 +654,79 @@ void main() {
     });
   });
 
+  group('Click modifiers', () {
+    testWidgets('Shift for the next click, then it lets go', (tester) async {
+      await openRemote(tester);
+      client.caps = {'hold': 1};
+      client.emit(ConnState.connected);
+      await settle(tester);
+      client.sent.clear();
+      await tester.tap(find.text('Shift'));
+      await tester.pump();
+      expect(client.sent, ['kd:shift']);
+      await tester.tap(find.text('Left'));
+      await tester.pump();
+      expect(client.sent, ['kd:shift', 'click:left', 'ku:shift']);
+
+      // Tapped twice quickly: kept down (a lock shows) across clicks.
+      client.sent.clear();
+      await tester.tap(find.text('Shift'));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.text('Shift'));
+      await tester.pump();
+      expect(find.byIcon(Icons.lock), findsOneWidget);
+      await tester.tap(find.text('Left'));
+      await tester.tap(find.text('Right'));
+      await tester.pump();
+      expect(client.sent, ['kd:shift', 'click:left', 'click:right']);
+      await tester.tap(find.text('Shift')); // off again
+      await tester.pump();
+      expect(client.sent.last, 'ku:shift');
+      expect(find.byIcon(Icons.lock), findsNothing);
+
+      // A long press locks too.
+      await tester.longPress(find.text('Ctrl'));
+      await tester.pump();
+      expect(client.sent.last, 'kd:ctrl');
+      expect(find.byIcon(Icons.lock), findsOneWidget);
+
+      // Leaving the remote lets go of it on the PC.
+      nav.currentState!.pop();
+      await settle(tester);
+      expect(client.sent.last, 'ku:ctrl');
+    });
+
+    testWidgets('no modifier row for a server that cannot hold keys',
+        (tester) async {
+      await openRemote(tester);
+      client.emit(ConnState.connected); // caps: none
+      await settle(tester);
+      expect(find.text('Left'), findsOneWidget);
+      expect(find.text('Shift'), findsNothing);
+
+      client.caps = {'hold': 1};
+      client.emit(ConnState.connected);
+      await settle(tester);
+      expect(find.text('Shift'), findsOneWidget);
+      await settings.setClickModifiers(false);
+      await settle(tester);
+      expect(find.text('Shift'), findsNothing);
+    });
+
+    test('a dropped link shows held modifiers off (the PC let go itself)',
+        () {
+      client.state = ConnState.connected;
+      final mods = ClickModifiers(client);
+      mods.tap('alt');
+      expect(client.sent, ['kd:alt']);
+      expect(mods.of('alt'), ModLatch.once);
+      client.emit(ConnState.connecting);
+      expect(mods.of('alt'), ModLatch.off);
+      expect(client.sent, ['kd:alt'], reason: 'no key-up sent into the void');
+      mods.dispose();
+    });
+  });
+
   group('Trackpad', () {
     Future<void> pumpPad(WidgetTester tester) async {
       await pumpApp(
@@ -684,6 +788,193 @@ void main() {
         final v = e.substring(7).split(',').map(int.parse);
         expect(v.every((n) => n.abs() < 10), isTrue, reason: e);
       }
+    });
+
+    Duration ms(int v) => Duration(milliseconds: v);
+    var nextPointer = 10;
+    Future<TestGesture> touch(WidgetTester tester, Offset at, int t) async {
+      final g = await tester.createGesture(pointer: nextPointer++);
+      await g.down(at, timeStamp: ms(t));
+      return g;
+    }
+
+    Offset exactSum() =>
+        client.exact.fold(Offset.zero, (a, b) => a + b);
+
+    testWidgets('tap, then touching again and moving straight off is a move',
+        (tester) async {
+      await pumpPad(tester);
+      final tap = await touch(tester, const Offset(100, 300), 0);
+      await tap.up(timeStamp: ms(80));
+      expect(client.sent, ['click:left']);
+      // Off into the app at once: no drag of the taskbar icon.
+      final g = await touch(tester, const Offset(100, 300), 180);
+      for (var i = 1; i <= 6; i++) {
+        await g.moveTo(Offset(100 + 8.0 * i, 300), timeStamp: ms(180 + 8 * i));
+      }
+      await tester.pump(ms(300));
+      await g.up(timeStamp: ms(500));
+      await tester.pump();
+      expect(client.sent, ['click:left']);
+      expect(client.moves, isNotEmpty);
+    });
+
+    testWidgets('tap, then touch and hold still: the left button drags',
+        (tester) async {
+      await pumpPad(tester);
+      final tap = await touch(tester, const Offset(100, 300), 0);
+      await tap.up(timeStamp: ms(80));
+      final g = await touch(tester, const Offset(101, 300), 180);
+      await tester.pump(ms(100));
+      expect(client.sent, ['click:left'], reason: 'not held long enough yet');
+      await tester.pump(ms(60));
+      expect(client.sent, ['click:left', 'down:left']);
+      await g.moveTo(const Offset(160, 300), timeStamp: ms(420));
+      await g.moveTo(const Offset(200, 330), timeStamp: ms(440));
+      await g.up(timeStamp: ms(600));
+      await tester.pump();
+      expect(client.sent, ['click:left', 'down:left', 'up:left']);
+      expect(client.moves, isNotEmpty);
+
+      // Switched off: the same hold is just a touch (a second click).
+      client.sent.clear();
+      await settings.setTapDrag(false);
+      final t2 = await touch(tester, const Offset(100, 300), 1000);
+      await t2.up(timeStamp: ms(1080));
+      final h = await touch(tester, const Offset(100, 300), 1180);
+      await tester.pump(ms(200));
+      await h.up(timeStamp: ms(1400));
+      await tester.pump();
+      expect(client.sent, ['click:left', 'click:left']);
+    });
+
+    testWidgets('a tap clicks where the finger came down', (tester) async {
+      client.caps = {'mp': 1};
+      await pumpPad(tester);
+      final g = await touch(tester, const Offset(100, 300), 0);
+      await g.moveTo(const Offset(106, 302), timeStamp: ms(30)); // wobble
+      await g.up(timeStamp: ms(90));
+      await tester.pump();
+      expect(client.log.length, 3, reason: '${client.log}');
+      expect(client.log.last, 'click:left');
+      expect(client.exact.first.dx, greaterThan(0)); // it did move...
+      expect(exactSum().distance, lessThan(1e-9)); // ...and came back first
+    });
+
+    testWidgets('a quick short nudge moves instead of clicking',
+        (tester) async {
+      await pumpPad(tester);
+      final g = await touch(tester, const Offset(100, 300), 0);
+      await g.moveTo(const Offset(105, 300), timeStamp: ms(40));
+      await g.moveTo(const Offset(110, 300), timeStamp: ms(80));
+      await g.up(timeStamp: ms(120));
+      await tester.pump();
+      expect(client.sent, isEmpty);
+      expect(client.moves, isNotEmpty);
+    });
+
+    testWidgets('landing wobble stays on the phone', (tester) async {
+      client.caps = {'mp': 1};
+      await pumpPad(tester);
+      final g = await touch(tester, const Offset(100, 300), 0);
+      await g.moveTo(const Offset(102, 301), timeStamp: ms(20));
+      await g.moveTo(const Offset(103, 302), timeStamp: ms(60));
+      await g.moveTo(const Offset(102, 302), timeStamp: ms(130)); // settled
+      expect(client.moves, isEmpty);
+      await g.moveTo(const Offset(112, 302), timeStamp: ms(200));
+      expect(client.exact.single.dx, greaterThan(0));
+      expect(client.exact.single.dy, 0);
+      await g.up(timeStamp: ms(260));
+      await tester.pump();
+      expect(client.moves.length, 1);
+      expect(client.sent, isEmpty); // too long for a tap
+    });
+
+    testWidgets('the drift of a lift is taken back once the finger rested',
+        (tester) async {
+      client.caps = {'mp': 1};
+      await pumpPad(tester);
+      final g = await touch(tester, const Offset(100, 300), 0);
+      await g.moveTo(const Offset(140, 300), timeStamp: ms(40));
+      // Rests on the target, then rolls a little as it lifts.
+      await g.moveTo(const Offset(141, 301.5), timeStamp: ms(300));
+      await g.up(timeStamp: ms(310));
+      await tester.pump();
+      expect(client.exact.length, 3, reason: '${client.moves}');
+      expect(client.exact[2], -client.exact[1]);
+      expect(exactSum(), client.exact[0]);
+    });
+
+    testWidgets('a finger still moving as it lifts keeps all its motion',
+        (tester) async {
+      client.caps = {'mp': 1};
+      await pumpPad(tester);
+      final g = await touch(tester, const Offset(100, 300), 0);
+      for (var i = 1; i <= 20; i++) {
+        await g.moveTo(Offset(100 + 3.0 * i, 300), timeStamp: ms(10 * i));
+      }
+      await g.up(timeStamp: ms(200));
+      await tester.pump();
+      expect(client.exact.every((d) => d.dx > 0), isTrue,
+          reason: '${client.moves}');
+    });
+
+    testWidgets('older server: whole relative counts, taken back the same way',
+        (tester) async {
+      settings.sensitivity = 2.0;
+      await pumpPad(tester);
+      final g = await touch(tester, const Offset(100, 300), 0);
+      await g.moveTo(const Offset(103, 300), timeStamp: ms(10));
+      await g.moveTo(const Offset(107, 301), timeStamp: ms(20));
+      await g.up(timeStamp: ms(60));
+      await tester.pump();
+      expect(client.exact, isEmpty);
+      expect(client.moves.every((m) => m.startsWith('m:')), isTrue);
+      // Replayed backwards packet by packet, then the click.
+      final out = client.log.where((e) => e.startsWith('m:')).toList();
+      expect(out.length, 2, reason: '${client.log}');
+      final back = out.sublist(1).first;
+      expect(back.startsWith('m:-'), isTrue, reason: '${client.log}');
+      expect(client.log.last, 'click:left');
+    });
+
+    test('exact gain: one steady gain when slow, more reach when fast', () {
+      expect(Trackpad.exactGain(0), 0.75);
+      expect(Trackpad.exactGain(0.05), 0.75);
+      expect(Trackpad.exactGain(1.0), closeTo(1.6, 1e-9));
+      expect(Trackpad.exactGain(20), 4.6);
+      var last = 0.0;
+      for (var v = 0.0; v < 6; v += 0.05) {
+        final g = Trackpad.exactGain(v);
+        expect(g, greaterThanOrEqualTo(last));
+        last = g;
+      }
+    });
+
+    testWidgets('a one-shot modifier lets go after a trackpad click or drag',
+        (tester) async {
+      client.state = ConnState.connected;
+      final mods = ClickModifiers(client);
+      addTearDown(mods.dispose);
+      await pumpApp(
+          tester,
+          Scaffold(
+              body: Trackpad(
+                  client: client, settings: settings, modifiers: mods)));
+      mods.tap('shift');
+      final g = await touch(tester, const Offset(100, 300), 0);
+      await g.up(timeStamp: ms(60));
+      await tester.pump();
+      expect(client.sent, ['kd:shift', 'click:left', 'ku:shift']);
+
+      mods.tap('ctrl');
+      final d = await touch(tester, const Offset(100, 300), 150); // drag
+      await tester.pump(ms(200));
+      await d.moveTo(const Offset(150, 300), timeStamp: ms(400));
+      await d.up(timeStamp: ms(500));
+      await tester.pump();
+      expect(client.sent.sublist(3),
+          ['kd:ctrl', 'down:left', 'up:left', 'ku:ctrl']);
     });
   });
 

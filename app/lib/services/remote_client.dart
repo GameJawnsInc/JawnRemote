@@ -108,6 +108,20 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
     return v is num && v >= 1;
   }
 
+  /// The PC places the cursor itself for [moveExact] (`caps.mp`), so Windows'
+  /// pointer acceleration doesn't land on top of the trackpad's own.
+  bool get exactMoves {
+    final v = caps['mp'];
+    return v is num && v >= 1;
+  }
+
+  /// The PC can keep a modifier held across clicks ([keyDown] / [keyUp],
+  /// `caps.hold`).
+  bool get holdKeys {
+    final v = caps['hold'];
+    return v is num && v >= 1;
+  }
+
   // Launch replies, off notifyListeners like jpFrames.
   final StreamController<LaunchReply> _launchEvents =
       StreamController<LaunchReply>.broadcast();
@@ -570,7 +584,21 @@ class RemoteClient extends ChangeNotifier with WidgetsBindingObserver {
   final ValueNotifier<int> caretMoved = ValueNotifier<int>(0);
 
   // ---- input API ----
+  /// Relative move in mouse counts: Windows' pointer speed and acceleration
+  /// apply on the PC.
   void move(int dx, int dy) => _sendRaw({'t': 'm', 'x': dx, 'y': dy});
+
+  /// Move the PC cursor exactly (dx, dy) logical pixels (fractions add up on
+  /// the PC). Only for servers with [exactMoves].
+  void moveExact(double dx, double dy) =>
+      _sendRaw({'t': 'm', 'x': _q(dx), 'y': _q(dy), 'p': 1});
+  static double _q(double v) => (v * 1000).roundToDouble() / 1000;
+
+  /// Hold a modifier ('ctrl', 'shift', 'alt' or 'win') down on the PC until
+  /// [keyUp]. The PC lets go by itself if the link drops. Only for servers
+  /// with [holdKeys].
+  void keyDown(String k) => _sendRaw({'t': 'kd', 'k': k});
+  void keyUp(String k) => _sendRaw({'t': 'ku', 'k': k});
   void click([String b = 'left']) {
     caretMoved.value++;
     _sendRaw({'t': 'click', 'b': b});

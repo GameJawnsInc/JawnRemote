@@ -385,6 +385,42 @@ void main() {
     });
   });
 
+  test('exact moves and held keys: caps say so; frames carry p and k',
+      () async {
+    pc.onMsg = (m, s) => m['t'] == 'hello'
+        ? {
+            't': 'welcome',
+            'ok': true,
+            'caps': {'mp': 1, 'hold': 1},
+          }
+        : null;
+    expect(client.exactMoves, isFalse);
+    expect(client.holdKeys, isFalse);
+    await client.connect('127.0.0.1', pc.port, '');
+    expect(await waitFor(() => client.isConnected), isTrue);
+    expect(client.exactMoves, isTrue);
+    expect(client.holdKeys, isTrue);
+
+    client.moveExact(1.23456, -2);
+    client.move(3, -4);
+    client.keyDown('shift');
+    client.keyUp('shift');
+    expect(await waitFor(() => pc.count('ku') == 1), isTrue);
+    final ms = pc.received.where((m) => m['t'] == 'm').toList();
+    expect(ms[0], {'t': 'm', 'x': 1.235, 'y': -2.0, 'p': 1});
+    expect(ms[1], {'t': 'm', 'x': 3, 'y': -4}); // relative: no p
+    expect(pc.received.where((m) => m['t'] == 'kd').single,
+        {'t': 'kd', 'k': 'shift'});
+
+    // An older server: neither.
+    pc.onMsg = welcomeOk;
+    pc.sockets.first.destroy();
+    expect(await waitFor(() => !client.isConnected), isTrue);
+    expect(await waitFor(() => client.isConnected), isTrue);
+    expect(client.exactMoves, isFalse);
+    expect(client.holdKeys, isFalse);
+  });
+
   group('launch replies', () {
     test('every launch carries a fresh id; caps.launch says replies come',
         () async {

@@ -1,15 +1,24 @@
 """
 Win32 input injection via SendInput (ctypes, no external dependencies).
 
-Provides relative mouse movement, buttons, scroll wheel, Unicode text typing,
-and named special keys with modifier combos (e.g. Ctrl+C).
+Provides relative and exact mouse movement, buttons, scroll wheel, Unicode
+text typing, named special keys with modifier combos (e.g. Ctrl+C), and
+modifier keys held down across clicks (Shift+click).
 
 Struct layout is carefully sized for 64-bit Python (ULONG_PTR == c_size_t).
 """
+import contextlib
 import ctypes
+import math
+import threading
+import time
 from ctypes import wintypes
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
+try:
+    shcore = ctypes.WinDLL("shcore")
+except OSError:                            # before Windows 8.1
+    shcore = None
 
 # ---- input type ----
 INPUT_MOUSE = 0
@@ -27,6 +36,8 @@ MOUSEEVENTF_XDOWN = 0x0080
 MOUSEEVENTF_XUP = 0x0100
 MOUSEEVENTF_WHEEL = 0x0800
 MOUSEEVENTF_HWHEEL = 0x1000
+MOUSEEVENTF_VIRTUALDESK = 0x4000
+MOUSEEVENTF_ABSOLUTE = 0x8000
 WHEEL_DELTA = 120
 
 # ---- keyboard event flags ----
@@ -96,6 +107,51 @@ user32.GetCursorPos.argtypes = (ctypes.POINTER(POINT),)
 user32.GetCursorPos.restype = wintypes.BOOL
 
 
+class RECT(ctypes.Structure):
+    _fields_ = (("left", wintypes.LONG), ("top", wintypes.LONG),
+                ("right", wintypes.LONG), ("bottom", wintypes.LONG))
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = (("cbSize", wintypes.DWORD), ("rcMonitor", RECT),
+                ("rcWork", RECT), ("dwFlags", wintypes.DWORD))
+
+
+class CURSORINFO(ctypes.Structure):
+    _fields_ = (("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("hCursor", ctypes.c_void_p), ("ptScreenPos", POINT))
+
+
+CURSOR_SHOWING = 0x0001
+MONITOR_DEFAULTTONEAREST = 2
+MDT_EFFECTIVE_DPI = 0
+SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN = 76, 77
+SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 78, 79
+
+user32.GetCursorInfo.argtypes = (ctypes.POINTER(CURSORINFO),)
+user32.GetCursorInfo.restype = wintypes.BOOL
+user32.GetClipCursor.argtypes = (ctypes.POINTER(RECT),)
+user32.GetClipCursor.restype = wintypes.BOOL
+user32.MonitorFromPoint.argtypes = (POINT, wintypes.DWORD)
+user32.MonitorFromPoint.restype = ctypes.c_void_p
+user32.GetMonitorInfoW.argtypes = (ctypes.c_void_p, ctypes.POINTER(MONITORINFO))
+user32.GetMonitorInfoW.restype = wintypes.BOOL
+user32.GetSystemMetrics.argtypes = (ctypes.c_int,)
+user32.GetSystemMetrics.restype = ctypes.c_int
+if shcore is not None:
+    shcore.GetDpiForMonitor.argtypes = (
+        ctypes.c_void_p, ctypes.c_int,
+        ctypes.POINTER(wintypes.UINT), ctypes.POINTER(wintypes.UINT))
+    shcore.GetDpiForMonitor.restype = ctypes.c_long
+
+try:
+    _SetThreadDpiCtx = user32.SetThreadDpiAwarenessContext
+    _SetThreadDpiCtx.argtypes = (ctypes.c_void_p,)
+    _SetThreadDpiCtx.restype = ctypes.c_void_p
+except AttributeError:                     # Windows before 10 1607
+    _SetThreadDpiCtx = None
+
+
 def _send(*inputs):
     n = len(inputs)
     if n == 0:
@@ -136,9 +192,124 @@ _BTN = {
 
 
 def move(dx, dy):
-    """Relative mouse movement."""
+    """Relative mouse movement. Windows' pointer speed and "Enhance pointer
+    precision" acceleration apply, as for a real mouse."""
     if dx or dy:
         _send(_mouse(dx=dx, dy=dy, flags=MOUSEEVENTF_MOVE))
+
+
+# ---- exact movement ----
+# The phone's trackpad does its own acceleration. Relative moves would get
+# Windows' acceleration on top, which reshapes every packet by its size
+# (measured on a 300% 4K screen: 1.7x for a 1-count packet, over 6x for a
+# fast one): short moves come out short, and a stop's small corrections come
+# out uneven. So move_exact() places the cursor itself, with absolute input,
+# and keeps the sub-pixel remainder between calls.
+
+@contextlib.contextmanager
+def _physical_pixels():
+    """Per-monitor DPI awareness for the calling thread, so cursor positions,
+    monitor rects and screen metrics are physical pixels (the process itself
+    is DPI-unaware). Yields False where the switch isn't available."""
+    prev = None
+    if _SetThreadDpiCtx:
+        prev = _SetThreadDpiCtx(ctypes.c_void_p(-4))       # PER_MONITOR_AWARE_V2
+        if not prev:
+            prev = _SetThreadDpiCtx(ctypes.c_void_p(-3))   # PER_MONITOR_AWARE
+    try:
+        yield bool(prev)
+    finally:
+        if prev:
+            _SetThreadDpiCtx(ctypes.c_void_p(prev))
+
+
+class _ExactState:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.fx = self.fy = 0.0     # where the cursor should be, sub-pixel
+        self.px = self.py = None    # the pixel last placed there (None: unsynced)
+        self.rx = self.ry = 0.0     # remainder of the relative fallback
+
+
+_exact = _ExactState()
+
+
+def _monitor_rect(x, y):
+    """The rect of the monitor at (x, y), or the nearest one."""
+    hmon = user32.MonitorFromPoint(POINT(x, y), MONITOR_DEFAULTTONEAREST)
+    mi = MONITORINFO()
+    mi.cbSize = ctypes.sizeof(MONITORINFO)
+    if hmon and user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+        return hmon, mi.rcMonitor
+    return hmon, None
+
+
+def _monitor_scale(hmon, aware):
+    """Physical pixels per logical (96-DPI) pixel on that monitor."""
+    if not aware or shcore is None or not hmon:
+        return 1.0
+    dx, dy = wintypes.UINT(), wintypes.UINT()
+    if shcore.GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI,
+                               ctypes.byref(dx), ctypes.byref(dy)) != 0:
+        return 1.0
+    return max(dx.value, 96) / 96.0
+
+
+def move_exact(dx, dy):
+    """Move the cursor (dx, dy) logical pixels (1/96 inch at the monitor's
+    scale; fractions add up), with no Windows acceleration. A hidden cursor
+    (a game's mouse-look, a browser's pointer lock) gets relative motion
+    instead, since those read raw mouse counts."""
+    st = _exact
+    with st.lock, _physical_pixels() as aware:
+        ci = CURSORINFO()
+        ci.cbSize = ctypes.sizeof(CURSORINFO)
+        shown = (not user32.GetCursorInfo(ctypes.byref(ci))
+                 or ci.flags & CURSOR_SHOWING)
+        if not shown:
+            st.px = st.py = None
+            st.rx += dx
+            st.ry += dy
+            ix, iy = int(st.rx), int(st.ry)
+            st.rx -= ix
+            st.ry -= iy
+            move(ix, iy)
+            return
+        cur = POINT()
+        user32.GetCursorPos(ctypes.byref(cur))
+        # Moved by something else (the PC's own mouse, an app, a relative
+        # move): carry on from where it is now.
+        if (st.px is None or abs(cur.x - st.px) > 1
+                or abs(cur.y - st.py) > 1):
+            st.fx, st.fy = float(cur.x), float(cur.y)
+        hmon, _ = _monitor_rect(cur.x, cur.y)
+        k = _monitor_scale(hmon, aware)
+        fx = st.fx + dx * k
+        fy = st.fy + dy * k
+        # Stop at the screen edges like a mouse does, so pushing past one and
+        # coming back responds at once (no hidden overshoot to work off).
+        _, r = _monitor_rect(math.floor(fx), math.floor(fy))
+        if r is not None:
+            fx = min(max(fx, r.left), r.right - 1)
+            fy = min(max(fy, r.top), r.bottom - 1)
+        clip = RECT()
+        if user32.GetClipCursor(ctypes.byref(clip)):
+            fx = min(max(fx, clip.left), clip.right - 1)
+            fy = min(max(fy, clip.top), clip.bottom - 1)
+        st.fx, st.fy = fx, fy
+        ix, iy = math.floor(fx + 0.5), math.floor(fy + 0.5)
+        st.px, st.py = ix, iy
+        if (ix, iy) == (cur.x, cur.y):
+            return
+        vx = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
+        vy = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+        vw = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN) or 1
+        vh = user32.GetSystemMetrics(SM_CYVIRTUALSCREEN) or 1
+        # 0..65535 spans the virtual desktop: aim at the pixel's centre.
+        nx = ((2 * (ix - vx) + 1) * 65536) // (2 * vw)
+        ny = ((2 * (iy - vy) + 1) * 65536) // (2 * vh)
+        _send(_mouse(dx=nx, dy=ny, flags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE
+                     | MOUSEEVENTF_VIRTUALDESK))
 
 
 def mouse_down(button="left"):
@@ -276,7 +447,7 @@ def key(name, modifiers=()):
         if m in ("cmd", "meta"):
             m = "win"
         mv = VK.get(m)
-        if mv and mv not in mod_vks:
+        if mv and mv not in mod_vks and mv not in _held:
             mod_vks.append(mv)
 
     # Resolve the main key first.
@@ -299,7 +470,8 @@ def key(name, modifiers=()):
             type_text(name)
             return
         vk, shift_state = info
-        add_shift = bool(shift_state & 1) and 0x10 not in mod_vks
+        add_shift = (bool(shift_state & 1) and 0x10 not in mod_vks
+                     and 0x10 not in _held)
         if add_shift:
             main.append(_vk_input(0x10))
         main.append(_vk_input(vk))
@@ -313,6 +485,40 @@ def key(name, modifiers=()):
     seq += main
     seq += [_vk_input(mv, up=True) for mv in reversed(mod_vks)]
     _send(*seq)
+
+
+# ---- modifiers held across clicks (Shift+click, Ctrl+click, Ctrl+scroll) ----
+HOLD_KEYS = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B}
+# Released on their own, Alt focuses a window's menu bar and Win opens Start.
+# An unassigned key tapped first tells Windows they were used in a combo.
+_MENU_MASK_VK = 0xE8
+_held = set()            # VKs down through key_down(); key() leaves them be
+_held_lock = threading.Lock()
+
+
+def key_down(name):
+    """Press and keep holding a modifier (one of HOLD_KEYS)."""
+    vk = HOLD_KEYS[name]
+    with _held_lock:
+        if vk in _held:
+            return
+        _send(_vk_input(vk))
+        _held.add(vk)
+
+
+def key_up(name):
+    """Release a modifier held by key_down()."""
+    vk = HOLD_KEYS[name]
+    with _held_lock:
+        if vk not in _held:
+            return
+        seq = []
+        if vk in (0x12, 0x5B):
+            seq += [_kbd(vk=_MENU_MASK_VK),
+                    _kbd(vk=_MENU_MASK_VK, flags=KEYEVENTF_KEYUP)]
+        seq.append(_vk_input(vk, up=True))
+        _send(*seq)
+        _held.discard(vk)
 
 
 if __name__ == "__main__":
